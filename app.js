@@ -1221,7 +1221,9 @@ function readme() {
 }
 async function ensureLayout() { if (!layout.length || $('busy').style.display !== 'none') { $('dlNote').textContent = 'Preparing parts…'; schedule(); await settled(); $('dlNote').textContent = ''; } }
 async function save(name, data) {
-  if (!dl) { $('dlNote').textContent = 'Downloads are not available in this view. Open the artifact in a browser on claude.ai, or use Copy Fusion script.'; return; }
+  if (!dl) { // desktop app or a plain browser: normal file download
+    try { const blob = new Blob([data], { type: /\.zip$/i.test(name) ? 'application/zip' : 'application/octet-stream' }), u = URL.createObjectURL(blob), x = document.createElement('a'); x.href = u; x.download = name; document.body.appendChild(x); x.click(); x.remove(); setTimeout(() => URL.revokeObjectURL(u), 4000); toast('Saved ' + name); return true; }
+    catch (e) { $('dlNote').textContent = 'Could not save: ' + ((e && e.message) || e); return; } }
   try { await dl.save({ filename: name, data }); toast('Saved ' + name); return true; }
   catch (e) { if (e && e.code === 'declined') return; $('dlNote').textContent = e && e.code === 'host_unavailable' ? 'This app cannot save files. Open the artifact in a browser or on a computer.' : 'Could not save: ' + ((e && e.message) || e); }
 }
@@ -2165,6 +2167,33 @@ function addMsg(role, text, extra) {
   $('msgs').appendChild(d); $('msgs').scrollTop = 1e9; return d;
 }
 swapChat(null, cur);
+let assistantSource = '';
+// Assistant through the user's own Claude Code: the desktop app's bridge, or the local bridge script for a browser
+async function claudeCodeSample() {
+  const desk = window.partsmithDesktop;
+  if (desk && desk.claudeCode) {
+    const info = await desk.claudeCode.check().catch(() => null);
+    if (info && info.ok) {
+      const f = async (input, o = {}) => {
+        let imgPath = null; if (o.images && o.images[0]) { const im = o.images[0]; imgPath = await desk.claudeCode.saveImage(im.name || 'image.png', new Uint8Array(await im.arrayBuffer())); }
+        const id = Math.random().toString(36).slice(2); if (o.signal) o.signal.addEventListener('abort', () => desk.claudeCode.cancel(id));
+        const off = desk.claudeCode.onText(id, t => o.onText && o.onText({ text: t }));
+        try { const r = await desk.claudeCode.ask({ id, prompt: input, image: imgPath, complex: o.modelTier === 'complex' }); if (r.error) { const e = new Error(r.error); if (r.aborted) e.name = 'AbortError'; throw e; } return { text: r.text }; } finally { off && off(); }
+      };
+      f.viaClaudeCode = info.version || 'desktop'; f.limits = async () => ({ images: true }); canImg = true; return f;
+    }
+  }
+  if (location.protocol === 'file:' || /^(localhost|127\.0\.0\.1)$/.test(location.hostname)) {
+    try {
+      const h = await fetch('http://127.0.0.1:4417/health', { signal: AbortSignal.timeout(1500) }).then(r => r.json());
+      if (h && h.ok) {
+        const f = async (input, o = {}) => { const r = await fetch('http://127.0.0.1:4417/ask', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ prompt: input, complex: o.modelTier === 'complex' }), signal: o.signal }).then(r => r.json()); if (r.error) throw new Error(r.error); o.onText && o.onText({ text: r.text }); return { text: r.text }; };
+        f.viaClaudeCode = 'bridge ' + (h.version || ''); return f;
+      }
+    } catch (e) {}
+  }
+  return null;
+}
 (async () => {
   try {
     sample = await window.claude?.use?.('sample');
@@ -2172,8 +2201,10 @@ swapChat(null, cur);
     try { dl = await window.claude?.use?.('downloads'); } catch (e) {}
   } catch (e) {}
   
-  if (!dl) $('dlNote').textContent = 'Downloads light up when this page runs on claude.ai.';
-  if (!sample) addMsg('a', 'The assistant needs this page to be open in Claude. You can still build with the Features tab, or type simple commands here like “box 40 30 5”, “cylinder 10 20”, “hole 3.4 at 10 5”.');
+  if (!sample) sample = await claudeCodeSample();
+  assistantSource = sample ? (sample.viaClaudeCode ? 'Claude Code' : 'Claude') : '';
+  if (sample && sample.viaClaudeCode) addMsg('a', `Assistant connected to your Claude Code (${sample.viaClaudeCode}).`);
+  if (!sample) addMsg('a', 'The assistant needs this page to be open in Claude, the Partsmith desktop app with Claude Code installed, or the Claude Code bridge running (see the README). You can still build with the Features tab, or type simple commands here like “box 40 30 5”, “cylinder 10 20”, “hole 3.4 at 10 5”.');
 })();
 $('attach').onclick = () => $('imgIn').click();
 let cadFiles = [];

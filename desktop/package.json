@@ -1,0 +1,27 @@
+{
+  "name": "partsmith",
+  "productName": "Partsmith",
+  "version": "1.0.0",
+  "description": "AI-assisted CAD with Fusion 360 export",
+  "main": "main.js",
+  "author": "AidhshtSK",
+  "license": "UNLICENSED",
+  "scripts": {
+    "prepare-app": "node ../build.js && node -e \"require('fs').mkdirSync('app',{recursive:true});require('fs').copyFileSync('../index.html','app/index.html')\"",
+    "start": "npm run prepare-app && electron .",
+    "dist": "npm run prepare-app && electron-builder --win nsis portable --x64 --publish never"
+  },
+  "devDependencies": {
+    "electron": "^33.2.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.aidhshtsk.partsmith",
+    "productName": "Partsmith",
+    "files": ["main.js", "preload.js", "claude-code.js", "app/**", "icon.png"],
+    "directories": { "output": "dist" },
+    "win": { "icon": "icon.png", "artifactName": "Partsmith-${version}-${arch}-${target}.${ext}" },
+    "nsis": { "oneClick": false, "allowToChangeInstallationDirectory": true, "artifactName": "Partsmith-Setup-${version}.${ext}" },
+    "portable": { "artifactName": "Partsmith-${version}-portable.${ext}" }
+  }
+}

@@ -25,3 +25,18 @@ An AI-assisted CAD app in a single HTML page. Describe a part and the assistant 
 node build.js
 ```
 Open `index.html` in a browser. The assistant and cloud saving need the page to run as a Claude artifact; everything else works standalone.
+
+## Windows app
+Download `Partsmith-Setup-x.y.z.exe` (installer) or `Partsmith-x.y.z-portable.exe` (no install) from [Releases](../../releases). Releases are built by GitHub Actions whenever a `v*` tag is pushed (`.github/workflows/release.yml`). The exe is unsigned, so Windows SmartScreen may ask you to click "More info → Run anyway".
+
+Build it yourself on Windows: `cd desktop && npm install && npm run dist` (or `npm start` to run without packaging).
+
+## Assistant through your Claude Code
+Outside claude.ai the assistant uses your own [Claude Code](https://docs.claude.com/en/docs/claude-code) install, so it runs on your Claude subscription or API key.
+
+1. Install Claude Code: `npm install -g @anthropic-ai/claude-code`
+2. Run `claude` once in a terminal and sign in.
+3. **Desktop app:** just open Partsmith; the chat says "Assistant connected to your Claude Code".
+   **Browser (index.html opened from disk):** run `node bridge/claude-bridge.js` and reload the page. The bridge listens only on 127.0.0.1:4417 and only accepts pages opened from disk or localhost.
+
+Prompts run headless (`claude -p`) with tools off (only `Read`, for an attached image). Simple requests use Sonnet, larger designs your default model; set `PARTSMITH_MODEL` to force one.
