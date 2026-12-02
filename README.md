@@ -27,7 +27,7 @@ node build.js
 Open `index.html` in a browser. The assistant and cloud saving need the page to run as a Claude artifact; everything else works standalone.
 
 ## Windows app
-Download `Partsmith-Setup-x.y.z.exe` (installer) or `Partsmith-x.y.z-portable.exe` (no install) from [Releases](../../releases). Releases are built by GitHub Actions whenever a `v*` tag is pushed (`.github/workflows/release.yml`). The exe is unsigned, so Windows SmartScreen may ask you to click "More info → Run anyway".
+Download `Partsmith-Setup-x.y.z.exe` (installer) or `Partsmith-x.y.z-portable.exe` (no install) from [Releases](../../releases). Releases are built by GitHub Actions (`.github/workflows/release.yml`) whenever the `version` in `desktop/package.json` changes on `main`, or a `v*` tag is pushed. The exe is unsigned, so Windows SmartScreen may ask you to click "More info → Run anyway".
 
 Build it yourself on Windows: `cd desktop && npm install && npm run dist` (or `npm start` to run without packaging).
 
