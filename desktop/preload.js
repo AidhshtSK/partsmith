@@ -1,5 +1,10 @@
 const { contextBridge, ipcRenderer } = require('electron');
 contextBridge.exposeInMainWorld('partsmithDesktop', {
+  store: {
+    dir: () => ipcRenderer.invoke('store:dir'), chooseDir: () => ipcRenderer.invoke('store:chooseDir'),
+    read: n => ipcRenderer.invoke('store:read', n), write: (n, t) => ipcRenderer.invoke('store:write', n, t),
+    remove: n => ipcRenderer.invoke('store:remove', n), list: () => ipcRenderer.invoke('store:list'),
+  },
   claudeCode: {
     check: () => ipcRenderer.invoke('cc:check'),
     ask: req => ipcRenderer.invoke('cc:ask', req),

@@ -501,7 +501,7 @@ label.chk{display:flex;gap:8px;align-items:center;min-height:var(--tap)}
   <input id="mname" aria-label="Project name" value="">
   <button class="cloud" id="cloud" hidden></button>
   <div class="sp"></div>
-  <button class="hb" id="saveBtn" title="Save to Claude account (Ctrl+S)" aria-label="Save"><svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-save"/></svg></button>
+  <button class="hb" id="saveBtn" title="Save to account (Ctrl+S)" aria-label="Save"><svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-save"/></svg></button>
   <button class="hb" id="undo" title="Undo (Ctrl+Z)" aria-label="Undo"><svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-undo"/></svg></button>
   <button class="hb" id="redo" title="Redo (Ctrl+Shift+Z)" aria-label="Redo"><svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-redo"/></svg></button>
   <button class="hb mOnly" id="expBtn" title="Print &amp; export" aria-label="Print and export"><svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><use href="#i-export"/></svg></button>
@@ -646,7 +646,7 @@ label.chk{display:flex;gap:8px;align-items:center;min-height:var(--tap)}
    <input type="file" id="meshIn" accept=".stl,.obj,.json" multiple hidden>
    <input type="file" id="mergeIn" accept=".json,.stl,.obj" hidden>
    <input type="file" id="jsonIn" accept=".json,application/json" hidden>
-   <p class="note">Use File › Save to Claude account to keep projects privately in your account across devices; once saved, changes save automatically. Open tabs are also kept in this browser.</p>
+   <p class="note">Use File › Save to account to keep projects across devices (your Claude account on claude.ai, or a sync folder such as OneDrive or Google Drive in the desktop app); once saved, changes save automatically. Open tabs are also kept in this browser.</p>
   </section>
     </section>
    </div>
@@ -1954,7 +1954,7 @@ $('ptabs').onclick = e => { if (Date.now() - ptabDragged < 300) return;
 
 /* ---------- menu bar ---------- */
 const MENUS = {
-  File: [['new', 'New project'], ['open', 'Open project…', 'Ctrl+O'], ['import', 'Import STL / OBJ…'], ['-'], ['cloudSave', 'Save to Claude account', 'Ctrl+S'], ['cloudOpen', 'Open from Claude account…'], ['save', 'Save project file'], ['merge', 'Import parts from a project…'], ['dupProj', 'Duplicate project'], ['rename', 'Rename project'], ['-'], ['drawing', 'New drawing…'], ['print', 'Download print kit'], ['fusion', 'Download Fusion 360 package'], ['copyPy', 'Copy Fusion script'], ['-'], ['close', 'Close project']],
+  File: [['new', 'New project'], ['open', 'Open project…', 'Ctrl+O'], ['import', 'Import STL / OBJ…'], ['-'], ['syncDir', 'Choose sync folder…'], ['cloudSave', 'Save to account', 'Ctrl+S'], ['cloudOpen', 'Open from account…'], ['save', 'Save project file'], ['merge', 'Import parts from a project…'], ['dupProj', 'Duplicate project'], ['rename', 'Rename project'], ['-'], ['drawing', 'New drawing…'], ['print', 'Download print kit'], ['fusion', 'Download Fusion 360 package'], ['copyPy', 'Copy Fusion script'], ['-'], ['close', 'Close project']],
   Edit: [['undo', 'Undo', 'Ctrl+Z'], ['redo', 'Redo', 'Ctrl+Shift+Z'], ['-'], ['selAll', 'Select all features', 'Ctrl+A'], ['copy', 'Copy', 'Ctrl+C'], ['cut', 'Cut', 'Ctrl+X'], ['paste', 'Paste', 'Ctrl+V'], ['-'], ['dup', 'Duplicate feature'], ['mirror', 'Mirror feature (X)'], ['hide', 'Hide / show feature'], ['del', 'Delete feature', 'Del'], ['-'], ['deselect', 'Select none', 'Esc'], ['clear', 'Clear all features']],
   View: [['fit', 'Fit to view'], ['iso', 'Iso'], ['top', 'Top'], ['front', 'Front'], ['printv', 'Toggle print layout'], ['-'], ['keys', 'Keyboard shortcuts', '?'], ['resetLayout', 'Reset panel layout'], ['-'], ['tAsk', 'Assistant'], ['tFeat', 'Browser'], ['tExp', 'Print & export']],
 };
@@ -1978,7 +1978,7 @@ function featAct(act) { if (!sel) return toast('Select a feature first'); const 
 function run(cmd) {
   ({
     new: () => newProject(), open: () => $('jsonIn').click(), import: () => $('meshIn').click(),
-    save: () => saveProject(), cloudSave: () => cloudSave(), cloudOpen: () => cloudOpen(), drawing: () => openDrawing(), selAll: () => selectMany(model.features.map(f => f.id)), copy: () => copySel(false), cut: () => copySel(true), paste: () => pasteClip(0), keys: () => showShortcuts(), resetLayout: () => resetLayout(), merge: () => mergeOpen(), dupProj: () => newProject({ ...JSON.parse(snap()), name: model.name + ' copy' }),
+    save: () => saveProject(), cloudSave: () => cloudSave(), cloudOpen: () => cloudOpen(), syncDir: () => chooseSyncFolder(), drawing: () => openDrawing(), selAll: () => selectMany(model.features.map(f => f.id)), copy: () => copySel(false), cut: () => copySel(true), paste: () => pasteClip(0), keys: () => showShortcuts(), resetLayout: () => resetLayout(), merge: () => mergeOpen(), dupProj: () => newProject({ ...JSON.parse(snap()), name: model.name + ' copy' }),
     rename: () => { $('mname').focus(); $('mname').select(); }, print: () => $('dlPrint').click(), fusion: () => $('dlFusion').click(), copyPy: () => $('cpScript').click(),
     close: () => closeProject(cur.id), undo, redo,
     dup: () => dupSel(), mirror: () => featAct('mirror'), hide: () => hideSel(), del: () => deleteSel(),
@@ -3122,6 +3122,54 @@ async function openProject(f) {
 $('jsonIn').onchange = e => { const f = e.target.files[0]; if (f) openProject(f); e.target.value = ''; };
 
 
+/* ---------- account storage outside Claude: a sync folder (desktop app, or Chrome/Edge folder access) ---------- */
+// Same small API as Claude's db (collection().doc().get/set/delete, where().get()), stored as one JSON file per document.
+// Point the folder at OneDrive, Google Drive, Dropbox or iCloud Drive and projects follow you to every computer.
+let acctKind = 'claude'; // 'claude' | 'folder'
+const ACCT = () => acctKind === 'folder' ? 'sync folder' : 'account';
+function folderDb(io) {
+  const fname = id => String(id).replace(/[^\w.-]/g, '_') + '.json';
+  const docRef = id => ({
+    async get() { const t = await io.read(fname(id)); let v = null; try { v = t ? JSON.parse(t) : null; } catch (e) {} return { exists: !!v, id, data: () => v }; },
+    async set(v) { await io.write(fname(id), JSON.stringify(v)); },
+    async delete() { await io.remove(fname(id)); },
+  });
+  return { collection: () => ({
+    doc: docRef,
+    where: (k, op, val) => ({ async get() {
+      const names = (await io.list()).filter(n => n.endsWith('.json') && !n.startsWith('mesh-'));
+      const docs = [];
+      for (const n of names) { const d = await docRef(n.slice(0, -5)).get(); if (d.exists && d.data()[k] === val) docs.push(d); }
+      return { docs };
+    } }),
+  }) };
+}
+// Chrome / Edge: File System Access API, folder handle remembered in IndexedDB
+const fsHandleStore = { async get() { try { return (await idb.all())['__syncDir'] || null; } catch (e) { return null; } }, async set(h) { try { await idb.put('__syncDir', h); } catch (e) {} } };
+async function browserFolderIO(pick) {
+  if (!window.showDirectoryPicker) return null;
+  let h = await fsHandleStore.get();
+  if (!h && pick) { h = await window.showDirectoryPicker({ id: 'partsmith', mode: 'readwrite' }); await fsHandleStore.set(h); }
+  if (!h) return null;
+  let perm = await h.queryPermission({ mode: 'readwrite' });
+  if (perm !== 'granted' && pick) perm = await h.requestPermission({ mode: 'readwrite' });
+  if (perm !== 'granted') return null;
+  return { name: h.name,
+    async read(n) { try { return await (await (await h.getFileHandle(n)).getFile()).text(); } catch (e) { return null; } },
+    async write(n, t) { const w = await (await h.getFileHandle(n, { create: true })).createWritable(); await w.write(t); await w.close(); },
+    async remove(n) { try { await h.removeEntry(n); } catch (e) {} },
+    async list() { const out = []; for await (const [n, e] of h.entries()) if (e.kind === 'file') out.push(n); return out; } };
+}
+async function folderAccount(pick) {
+  const desk = window.partsmithDesktop && window.partsmithDesktop.store;
+  if (desk) { const dir = pick ? await desk.chooseDir() : await desk.dir(); if (!dir) return null; return { io: desk, where: dir }; }
+  try { const io = await browserFolderIO(pick); return io ? { io, where: io.name } : null; } catch (e) { return null; }
+}
+async function chooseSyncFolder() {
+  const r = await folderAccount(true); if (!r) { if (!window.partsmithDesktop && !window.showDirectoryPicker) toast('This browser cannot save to a folder. Use Chrome or Edge, or the Partsmith desktop app.'); return false; }
+  db = folderDb(r.io); uid = 'local'; acctKind = 'folder'; acctWhere = r.where; toast('Projects now save to ' + r.where); uploadedMeshes.clear(); return true;
+}
+let acctWhere = '';
 /* ---------- Claude account storage (private per user) ---------- */
 let db = null, uid = null;
 const uploadedMeshes = new Set();
@@ -3135,16 +3183,21 @@ async function cloudInit() {
   cloudTry = (async () => {
     try {
       const d = await window.claude?.use?.('db'), u = await window.claude?.use?.('user'), id = u && await u.id();
-      if (!window.claude) cloudWhy = 'Account saving works when Partsmith is opened in Claude (claude.ai or the Claude app).';
+      if (!window.claude || !d) {
+        const r = await folderAccount(false);
+        if (r) { db = folderDb(r.io); uid = 'local'; acctKind = 'folder'; acctWhere = r.where; cloudStatus(cur.cloudId ? 'Saved to sync folder' : ''); return true; }
+        if (window.partsmithDesktop || window.showDirectoryPicker) { cloudWhy = 'Pick a sync folder first (File › Choose sync folder…). Choose a OneDrive, Google Drive or Dropbox folder to get your projects on every computer.'; if (!window.claude) return false; }
+      }
+      if (!window.claude) cloudWhy = 'Account saving works when Partsmith is opened in Claude, in the desktop app, or in Chrome/Edge with a sync folder.';
       else if (!d) cloudWhy = 'Account storage is not available in this view. Open Partsmith from claude.ai while signed in.';
       else if (!id) cloudWhy = 'Sign in to Claude to save projects to your account.';
-      else { db = d; uid = id; cloudStatus(cur.cloudId ? 'Saved to account' : ''); return true; }
+      else { db = d; uid = id; cloudStatus(cur.cloudId ? 'Saved to ' + ACCT() : ''); return true; }
     } catch (e) { cloudWhy = 'Could not reach your Claude account: ' + ((e && e.message) || e); }
     return false;
   })();
   const ok = await cloudTry; cloudTry = null; return ok;
 }
-async function needCloud() { if (db || await cloudInit()) return true; toast(cloudWhy); return false; }
+async function needCloud() { if (db || await cloudInit()) return true; if (!window.claude && (window.partsmithDesktop || window.showDirectoryPicker)) return chooseSyncFolder(); toast(cloudWhy); return false; }
 const CH = 180000;
 const withTimeout = (p, ms, what) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej({ code: 'timeout', message: what + ' timed out' }), ms))]);
 async function dbCall(fn, what) { // 20 s limit, one retry on a transient failure
@@ -3176,10 +3229,10 @@ async function cloudSave(tab = cur, quiet) {
       const refs = tab.model.features.filter(f => f.type === 'mesh').map(f => f.p.ref);
       for (const r of refs) await uploadMesh(r);
       const body = JSON.stringify(tab.model);
-      if (body.length > 240000) throw { message: 'Project is too large for one account save; use Save project file' };
+      if (acctKind !== 'folder' && body.length > 240000) throw { message: 'Project is too large for one account save; use Save project file' };
       await dbCall(() => cloudCol().doc(tab.cloudId).set({ kind: 'project', name: tab.model.name, model: body, meshes: refs, features: tab.model.features.length, updatedAt: Date.now() }), 'Save');
       tab.saved = true; tab.dirty = false; persist(); renderTabs();
-      cloudStatus('Saved to account'); if (!quiet) toast('Saved “' + tab.model.name + '” to your Claude account');
+      cloudStatus('Saved to ' + ACCT()); if (!quiet) toast('Saved “' + tab.model.name + '” to ' + (acctKind === 'folder' ? acctWhere : 'your Claude account'));
       return true;
     } catch (e) {
       cloudStatus('Not saved, tap to retry'); tab.dirty = true; renderTabs(); toast(e && e.code === 'quota_exceeded' ? 'Account storage is full, delete old projects' : 'Could not save: ' + ((e && e.message) || e)); return false;
@@ -3191,11 +3244,11 @@ let autoT = 0;
 function autoSave() { if (!db || !cur.cloudId) return; cloudStatus('Unsaved changes'); clearTimeout(autoT); autoT = setTimeout(() => cloudSave(cur, true), 2500); }
 async function cloudOpen() {
   const dlg = $('dlg'), list = $('dlgList'); dlg.hidden = false; $('mergeOpts').hidden = true;
-  $('dlgT').textContent = 'Your projects in Claude'; $('dlgNote').textContent = ''; list.innerHTML = '<p class="note">Connecting to your Claude account…</p>';
-  if (!db && !(await cloudInit())) { list.innerHTML = ''; const p = document.createElement('p'); p.className = 'note'; p.textContent = cloudWhy; list.appendChild(p); list.insertAdjacentHTML('beforeend', '<button id="dlgRetry">Try again</button> <button id="dlgFile">Open a project file instead</button>'); return; } $('dlgT').textContent = 'Your projects in Claude'; $('dlgNote').textContent = 'Private to you, available on any device where you open Partsmith.'; $('mergeOpts').hidden = true; list.innerHTML = '<p class="note">Loading your projects…</p>';
+  $('dlgT').textContent = 'Your projects'; $('dlgNote').textContent = ''; list.innerHTML = '<p class="note">Connecting to your Claude account…</p>';
+  if (!db && !(await cloudInit()) && !(!window.claude && (window.partsmithDesktop || window.showDirectoryPicker) && await chooseSyncFolder())) { list.innerHTML = ''; const p = document.createElement('p'); p.className = 'note'; p.textContent = cloudWhy; list.appendChild(p); list.insertAdjacentHTML('beforeend', '<button id="dlgRetry">Try again</button> <button id="dlgFile">Open a project file instead</button>'); return; } $('dlgT').textContent = 'Your projects in Claude'; $('dlgNote').textContent = 'Private to you, available on any device where you open Partsmith.'; $('mergeOpts').hidden = true; list.innerHTML = '<p class="note">Loading your projects…</p>';
   const timer = setTimeout(() => { list.innerHTML = '<p class="note">Still loading your projects… slow connection. This keeps trying for up to 40 seconds.</p>'; }, 10000);
   try {
-    const snap = await dbCall(() => cloudCol().where('kind', '==', 'project').get(), 'Loading projects'); clearTimeout(timer);
+    const snap = await dbCall(() => cloudCol().where('kind', '==', 'project').get(), 'Loading projects'); clearTimeout(timer); $('dlgT').textContent = acctKind === 'folder' ? 'Projects in ' + acctWhere : 'Your projects in Claude';
     const docs = snap.docs.slice().sort((x, y) => (y.data().updatedAt || 0) - (x.data().updatedAt || 0));
     if (!docs.length) { list.innerHTML = '<p class="note">No projects saved to your account yet. Use File › Save to Claude account.</p>'; return; }
     list.innerHTML = docs.map(d => { const v = d.data(); return `<div class="part"><span class="nm">${esc(v.name || 'Untitled')}</span><small>${esc(v.features || 0)} features · ${esc(new Date(v.updatedAt || 0).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }))}</small><button data-open="${esc(d.id)}">Open</button><button class="ib" data-delp="${esc(d.id)}" aria-label="Delete" title="Delete">${LI('trash')}</button></div>`; }).join('');
@@ -3213,7 +3266,7 @@ $('dlg').addEventListener('click', async e => {
     try {
       const s = await dbCall(() => cloudCol().doc(id).get(), 'Opening'); if (!s.exists) throw 0;
       const v = s.data(); for (const r of v.meshes || []) await downloadMesh(r);
-      const t = newProject(JSON.parse(v.model)); t.cloudId = id; t.saved = true; t.dirty = false; persist(); renderTabs(); cloudStatus('Saved to account');
+      const t = newProject(JSON.parse(v.model)); t.cloudId = id; t.saved = true; t.dirty = false; persist(); renderTabs(); cloudStatus('Saved to ' + ACCT());
       $('dlg').hidden = true; toast('Opened ' + v.name);
     } catch (err) { o.textContent = 'Retry'; toast((err && err.message) || 'Could not open, check your connection'); }
   }
@@ -3612,7 +3665,7 @@ function pasteClip(dupOffset) {
 }
 function dupSel() { const ids = new Set(selIds()); if (!ids.size) return toast('Select features first'); const keep = clip; clip = model.features.filter(f => ids.has(f.id)); pasteClip(10); clip = keep; }
 function showShortcuts() {
-  const S = [['Ctrl+A', 'Select all features'], ['Shift+click', 'Add to / remove from selection'], ['Esc', 'Select none / leave tool'], ['Ctrl+C / Ctrl+X / Ctrl+V', 'Copy / cut / paste features (works across projects)'], ['Ctrl+D', 'Duplicate selection'], ['Delete', 'Delete selection'], ['H', 'Hide / show selection'], ['Arrow keys', 'Move selection 1 mm in X/Y (Shift = 10 mm)'], ['Page Up / Down', 'Move selection up / down in Z'], ['Ctrl+Z / Ctrl+Y', 'Undo / redo'], ['Ctrl+S', 'Save to Claude account'], ['Ctrl+O', 'Open project file'], ['Ctrl+E', 'Print & export panel'], ['Ctrl+/', 'Focus the assistant'], ['V T B C N M X P F', 'Select · move/rotate part · box select · choose parts · pin · measure · see-through · print layout · fit'], ['Box select drag', '→ inside only · ← touching · Shift adds · Ctrl removes'], ['Ctrl+click a part', 'Make it see-through / solid (temporary)'], ['1 / 3 / 7  (Ctrl = opposite)', 'Front / right / top view · 0 iso'], ['Home  ·  .', 'Frame everything · frame selection'], ['G  then X/Y/Z', 'Grab-move the selection (click to place, Esc cancels)'], ['Shift+A', 'Add menu at the cursor'], ['Shift+S', 'Create sketch (L line · R rectangle · C circle · Enter finish)'], ['Z', 'Cycle shading: solid · wireframe · x-ray'], ['Alt+S', 'Section analysis'], ['?', 'This list'], ['Right-click / long-press', 'Context menu on anything']];
+  const S = [['Ctrl+A', 'Select all features'], ['Shift+click', 'Add to / remove from selection'], ['Esc', 'Select none / leave tool'], ['Ctrl+C / Ctrl+X / Ctrl+V', 'Copy / cut / paste features (works across projects)'], ['Ctrl+D', 'Duplicate selection'], ['Delete', 'Delete selection'], ['H', 'Hide / show selection'], ['Arrow keys', 'Move selection 1 mm in X/Y (Shift = 10 mm)'], ['Page Up / Down', 'Move selection up / down in Z'], ['Ctrl+Z / Ctrl+Y', 'Undo / redo'], ['Ctrl+S', 'Save to account'], ['Ctrl+O', 'Open project file'], ['Ctrl+E', 'Print & export panel'], ['Ctrl+/', 'Focus the assistant'], ['V T B C N M X P F', 'Select · move/rotate part · box select · choose parts · pin · measure · see-through · print layout · fit'], ['Box select drag', '→ inside only · ← touching · Shift adds · Ctrl removes'], ['Ctrl+click a part', 'Make it see-through / solid (temporary)'], ['1 / 3 / 7  (Ctrl = opposite)', 'Front / right / top view · 0 iso'], ['Home  ·  .', 'Frame everything · frame selection'], ['G  then X/Y/Z', 'Grab-move the selection (click to place, Esc cancels)'], ['Shift+A', 'Add menu at the cursor'], ['Shift+S', 'Create sketch (L line · R rectangle · C circle · Enter finish)'], ['Z', 'Cycle shading: solid · wireframe · x-ray'], ['Alt+S', 'Section analysis'], ['?', 'This list'], ['Right-click / long-press', 'Context menu on anything']];
   const dlg = $('dlg'); dlg.hidden = false; $('dlgT').textContent = 'Keyboard shortcuts'; $('dlgNote').textContent = 'On a Mac use ⌘ instead of Ctrl.'; $('mergeOpts').hidden = true;
   $('dlgList').innerHTML = '<div class="kv">' + S.map(([k, d]) => `<span><kbd class="kb">${esc(k)}</kbd></span><span style="text-align:left">${esc(d)}</span>`).join('') + '</div>';
 }
@@ -3722,7 +3775,7 @@ function tabItems(id) {
     t !== cur && { l: 'Switch to', fn: () => switchTo(id) },
     { l: 'Rename', fn: () => { if (t !== cur) switchTo(id); $('mname').focus(); $('mname').select(); } },
     { l: 'Duplicate', fn: () => { if (t !== cur) switchTo(id); run('dupProj'); } },
-    { l: 'Save to Claude account', fn: () => cloudSave(t) },
+    { l: 'Save to account', fn: () => cloudSave(t) },
     { l: 'Save project file', fn: () => { if (t !== cur) switchTo(id); saveProject(); } },
     t !== cur && { l: 'Merge into current project', fn: () => mergeModel(t.model, true) },
     '-', { l: 'Close', fn: () => closeProject(id) }, tabs_.length > 1 && { l: 'Close other projects', fn: () => tabs_.filter(x => x.id !== id).forEach(x => closeProject(x.id)) }];
@@ -3741,7 +3794,7 @@ function markItems(row) {
 }
 function generalItems() {
   return [{ l: 'Select all features', k: 'Ctrl+A', fn: () => selectMany(model.features.map(f => f.id)) }, { l: 'Paste', k: 'Ctrl+V', fn: () => pasteClip(0) }, { l: 'Keyboard shortcuts', k: '?', fn: showShortcuts }, '-', { l: 'Undo', k: 'Ctrl+Z', off: !hist.length, fn: undo }, { l: 'Redo', k: 'Ctrl+Shift+Z', off: !fut.length, fn: redo }, '-',
-    { l: 'New project', fn: () => run('new') }, { l: 'Open from Claude account…', fn: () => run('cloudOpen') }, { l: 'Save to Claude account', k: 'Ctrl+S', fn: () => run('cloudSave') }, { l: 'Import STL / OBJ…', fn: () => run('import') }, '-',
+    { l: 'New project', fn: () => run('new') }, { l: 'Open from account…', fn: () => run('cloudOpen') }, { l: 'Save to account', k: 'Ctrl+S', fn: () => run('cloudSave') }, { l: 'Import STL / OBJ…', fn: () => run('import') }, '-',
     { l: 'Fit to view', fn: () => fit() }, { l: 'Print & export', fn: () => showTab('expPane') }];
 }
 function contextFor(e) {
@@ -4311,7 +4364,7 @@ async function send() {
 
 renderToolbar();
 changed(); cur.dirty = false; renderTabs(); clearTimeout(autoT); cloudInit();
-if (window.indexedDB) idb.all().then(all => { let added = false; for (const k in all) { idbSaved.add(k); if (!Core.meshes.has(k)) { Core.meshes.set(k, all[k]); added = true; } } if (added) { pickCache.clear(); schedule(); } }).catch(() => {});
+if (window.indexedDB) idb.all().then(all => { let added = false; for (const k in all) { if (k === '__syncDir') continue; idbSaved.add(k); if (!Core.meshes.has(k)) { Core.meshes.set(k, all[k]); added = true; } } if (added) { pickCache.clear(); schedule(); } }).catch(() => {});
 }
 
 </script>

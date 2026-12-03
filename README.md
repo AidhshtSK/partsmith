@@ -62,6 +62,9 @@ Download `Partsmith-Setup-x.y.z.exe` (installer) or `Partsmith-x.y.z-portable.ex
 
 Build it yourself on Windows: `cd desktop && npm install && npm run dist` (or `npm start` to run without packaging).
 
+## Saving projects outside claude.ai
+On claude.ai, **File › Save to account** stores projects in your Claude account. Claude doesn't offer that storage to other apps, so the desktop app (and Chrome/Edge when `index.html` is opened from disk) saves to a **sync folder** instead: **File › Choose sync folder…**, then pick a folder inside OneDrive, Google Drive, Dropbox or iCloud Drive. Save, autosave and **Open from account…** then work the same way, and every computer that syncs that folder sees the same projects. To move projects between claude.ai and the desktop app, use **File › Save project file** and **Open project…**.
+
 ## Assistant through your Claude Code
 Outside claude.ai the assistant uses your own [Claude Code](https://docs.claude.com/en/docs/claude-code) install, so it runs on your Claude subscription or API key.
 
