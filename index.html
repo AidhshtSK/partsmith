@@ -2146,6 +2146,16 @@ if (hasGL) {
   scene = new THREE.Scene();
   camera = new THREE.PerspectiveCamera(35, 1, 0.5, 20000); camera.up.set(0, 0, 1); camera.position.set(160, -200, 150);
   controls = new THREE.OrbitControls(camera, cv); controls.enableDamping = true; controls.dampingFactor = 0.12; controls.screenSpacePanning = true;
+  // orbit pivot = where the centre of the screen meets the ground plane (z = 0), so rotation always turns about the middle of the view
+  function pivotToScreenCentre() {
+    const dir = new THREE.Vector3(); camera.getWorldDirection(dir);
+    const p = camera.position; let t = null;
+    if (Math.abs(dir.z) > 1e-4) { t = -p.z / dir.z; if (!(t > 0)) t = null; }
+    if (t === null) t = camera.position.distanceTo(controls.target); // looking level or away from the plane: keep the current distance on the same line
+    controls.target.copy(p).addScaledVector(dir, Math.min(t, camera.far * 0.5));
+  }
+  cv.addEventListener('pointerdown', e => { if (hasGL && e.button === 0 && !e.shiftKey && !mode && !sketch) pivotToScreenCentre(); }, true);
+  window._pivotToScreenCentre = pivotToScreenCentre;
   // zoom toward the cursor at a steady pace: the step is based on the distance to the surface under the cursor
   // (with a floor tied to model size), and the orbit centre travels with the camera, so zoom never stalls near the target
   cv.addEventListener('wheel', e => {
