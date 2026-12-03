@@ -300,9 +300,11 @@ if (hasGL) {
     const hit = ray.intersectObjects(group.children.filter(o => o.isMesh && o.visible), false)[0];
     const bb = new THREE.Box3().setFromObject(group), size = bb.isEmpty() ? 100 : bb.getSize(new THREE.Vector3()).length();
     const dist = hit ? hit.distance : camera.position.distanceTo(controls.target);
-    const amt = Math.min(1, Math.abs(e.deltaY) * (e.deltaMode ? 33 : 1) / 100) * (e.shiftKey ? 0.35 : 1), zin = e.deltaY < 0;
-    let step = Math.max(dist * 0.18, size * 0.012) * amt;
-    if (zin && hit && hit.distance > size * 0.01) step = Math.min(step, hit.distance - size * 0.005); // ease onto the surface, then allow pushing through
+    const amt = Math.min(1, Math.abs(e.deltaY) * (e.deltaMode ? 33 : 1) / 100) * (e.shiftKey ? 0.3 : 1), zin = e.deltaY < 0;
+    // fraction of the distance to the surface per notch: zooms smoothly and keeps slowing gently right up to the surface
+    const frac = 0.03 + zoomSpeed() * 0.025; // speed 1 ≈ 5.5%, 4 ≈ 13%, 10 ≈ 28%
+    let step = Math.max(dist * frac, size * 0.0004) * amt;
+    if (zin) step = Math.min(step, dist * 0.6);
     const v = ray.ray.direction.clone().multiplyScalar(zin ? step : -step);
     camera.position.add(v); controls.target.add(v);
     const near = Math.max(0.01, Math.min((hit ? hit.distance : dist) / 60, size / 200)); camera.near = near; camera.far = Math.max(near * 1e5, size * 50); camera.updateProjectionMatrix();
@@ -1474,6 +1476,10 @@ function applySection() {
 $('vSection').onclick = () => setSection(!section);
 $('secAxis').onchange = e => { section.axis = +e.target.value; setSection({ keep: false }); };
 const rangeFill = el => el.style.setProperty('--fill', ((el.value - el.min) / ((el.max - el.min) || 1) * 100) + '%');
+const zoomSpeed = () => +($('zoomSpd') && $('zoomSpd').value) || 4;
+try { const z = localStorage.getItem('partsmith.zoomSpeed'); if (z) $('zoomSpd').value = z; } catch (e) {}
+$('zoomSpdV').textContent = $('zoomSpd').value; rangeFill($('zoomSpd'));
+$('zoomSpd').oninput = e => { $('zoomSpdV').textContent = e.target.value; rangeFill(e.target); try { localStorage.setItem('partsmith.zoomSpeed', e.target.value); } catch (er) {} };
 $('secAt').oninput = e => { section.at = +e.target.value; rangeFill(e.target); applySection(); };
 $('secFlip').onclick = () => { section.flip = !section.flip; applySection(); };
 $('secOff').onclick = () => setSection(false);

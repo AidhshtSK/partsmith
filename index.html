@@ -512,7 +512,7 @@ label.chk{display:flex;gap:8px;align-items:center;min-height:var(--tap)}
  </div>
  <div class="optbar" id="optbar">
   <span class="optTool" id="optTool">Select</span>
-  <div class="ogrp" id="optView" hidden><button id="vFit">Fit</button><button id="vIso">Iso</button><button id="vTop">Top</button><button id="vFront">Front</button></div>
+  <div class="ogrp" id="optView" hidden><button id="vFit">Fit</button><button id="vIso">Iso</button><button id="vTop">Top</button><button id="vFront">Front</button><span class="osep"></span><span class="olbl" title="How far each scroll step zooms. Hold Shift for fine steps.">Zoom speed</span><input type="range" id="zoomSpd" min="1" max="10" step="1" value="4" aria-label="Zoom speed" style="width:110px"><span class="olbl" id="zoomSpdV">4</span></div>
   <div class="ogrp" id="optSketch" hidden><span class="olbl">Plane</span><select id="skPlane" aria-label="Sketch plane"><option value="XY">XY (top)</option><option value="XZ">XZ (front)</option><option value="YZ">YZ (right)</option><option value="Face">Pick a face…</option></select><span class="olbl">Offset</span><input id="skOff" type="number" value="0" step="any" class="onum" aria-label="Plane offset in mm"><span class="osep"></span><button id="skLine" data-skt="line" title="Line / polygon (L)">Line</button><button id="skRect" data-skt="rect" title="Rectangle (R)">Rectangle</button><button id="skCircle" data-skt="circle" title="Circle (C)">Circle</button><span class="olbl">Snap</span><select id="skSnap" aria-label="Snap"><option value="0">Off</option><option value="0.5">0.5 mm</option><option value="1" selected>1 mm</option><option value="5">5 mm</option></select><span class="osep"></span><button id="skUndo">Undo point</button><button id="skFinish" class="pri">Finish sketch</button><button id="skCancel">Cancel</button></div>
   <div class="ogrp" id="optExtrude" hidden><span class="olbl">Extrude</span><input id="exName" value="Sketch extrude" aria-label="Feature name" style="width:130px"><span class="olbl">Distance</span><input id="exDist" type="number" value="10" step="any" class="onum" aria-label="Distance in mm"><span class="olbl">mm</span><select id="exDir" aria-label="Direction"><option value="one">One side</option><option value="sym">Symmetric</option></select><select id="exOp" aria-label="Operation"><option value="add">Join</option><option value="cut">Cut</option><option value="new">New part</option></select><span class="osep"></span><button id="exBack">Back</button><button id="exOk" class="pri">OK</button></div>
   <div class="ogrp" id="optXf" hidden><b id="xfName"></b><span class="osep"></span><span class="olbl">Move</span><input id="xfDX" class="onum xfx" type="number" step="any" placeholder="X" aria-label="Move X mm"><input id="xfDY" class="onum xfy" type="number" step="any" placeholder="Y" aria-label="Move Y mm"><input id="xfDZ" class="onum xfz" type="number" step="any" placeholder="Z" aria-label="Move Z mm"><span class="olbl">mm</span><span class="olbl">Rotate</span><input id="xfRX" class="onum xfx" type="number" step="any" placeholder="X°" aria-label="Rotate about X"><input id="xfRY" class="onum xfy" type="number" step="any" placeholder="Y°" aria-label="Rotate about Y"><input id="xfRZ" class="onum xfz" type="number" step="any" placeholder="Z°" aria-label="Rotate about Z"><button id="xfApply" class="pri">Apply</button><button id="xfDrop" title="Move the part so it rests on the grid">Drop to floor</button><button id="xfDone">Done</button></div>
@@ -2155,9 +2155,11 @@ if (hasGL) {
     const hit = ray.intersectObjects(group.children.filter(o => o.isMesh && o.visible), false)[0];
     const bb = new THREE.Box3().setFromObject(group), size = bb.isEmpty() ? 100 : bb.getSize(new THREE.Vector3()).length();
     const dist = hit ? hit.distance : camera.position.distanceTo(controls.target);
-    const amt = Math.min(1, Math.abs(e.deltaY) * (e.deltaMode ? 33 : 1) / 100) * (e.shiftKey ? 0.35 : 1), zin = e.deltaY < 0;
-    let step = Math.max(dist * 0.18, size * 0.012) * amt;
-    if (zin && hit && hit.distance > size * 0.01) step = Math.min(step, hit.distance - size * 0.005); // ease onto the surface, then allow pushing through
+    const amt = Math.min(1, Math.abs(e.deltaY) * (e.deltaMode ? 33 : 1) / 100) * (e.shiftKey ? 0.3 : 1), zin = e.deltaY < 0;
+    // fraction of the distance to the surface per notch: zooms smoothly and keeps slowing gently right up to the surface
+    const frac = 0.03 + zoomSpeed() * 0.025; // speed 1 ≈ 5.5%, 4 ≈ 13%, 10 ≈ 28%
+    let step = Math.max(dist * frac, size * 0.0004) * amt;
+    if (zin) step = Math.min(step, dist * 0.6);
     const v = ray.ray.direction.clone().multiplyScalar(zin ? step : -step);
     camera.position.add(v); controls.target.add(v);
     const near = Math.max(0.01, Math.min((hit ? hit.distance : dist) / 60, size / 200)); camera.near = near; camera.far = Math.max(near * 1e5, size * 50); camera.updateProjectionMatrix();
@@ -3329,6 +3331,10 @@ function applySection() {
 $('vSection').onclick = () => setSection(!section);
 $('secAxis').onchange = e => { section.axis = +e.target.value; setSection({ keep: false }); };
 const rangeFill = el => el.style.setProperty('--fill', ((el.value - el.min) / ((el.max - el.min) || 1) * 100) + '%');
+const zoomSpeed = () => +($('zoomSpd') && $('zoomSpd').value) || 4;
+try { const z = localStorage.getItem('partsmith.zoomSpeed'); if (z) $('zoomSpd').value = z; } catch (e) {}
+$('zoomSpdV').textContent = $('zoomSpd').value; rangeFill($('zoomSpd'));
+$('zoomSpd').oninput = e => { $('zoomSpdV').textContent = e.target.value; rangeFill(e.target); try { localStorage.setItem('partsmith.zoomSpeed', e.target.value); } catch (er) {} };
 $('secAt').oninput = e => { section.at = +e.target.value; rangeFill(e.target); applySection(); };
 $('secFlip').onclick = () => { section.flip = !section.flip; applySection(); };
 $('secOff').onclick = () => setSection(false);
