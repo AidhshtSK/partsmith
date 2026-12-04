@@ -685,7 +685,11 @@ function xfPick(ray) {
   if (!h_) { xfSet(null); return; }
   xfSet(h_.object.userData.partId);
 }
+// a part made by a split is defined by where it was cut: moving its features would move the cut instead of the part
+function splitBound(pid) { return model.features.some(f => f.type === 'split' && !f.hidden && (f.id === pid || f.p.target === pid)); }
+const SPLIT_MSG = 'This part comes from a split, so it stays where it was cut (moving it would re-cut it in a different place). Print layout arranges split parts for printing; to reposition it for good, open it as its own project first.';
 function xfSet(pid) {
+  if (pid && splitBound(pid)) { toast(SPLIT_MSG); pid = null; }
   if (xf && xf.gizmo) { scene.remove(xf.gizmo); xf.gizmo.traverse(o => { o.geometry && o.geometry.dispose(); o.material && o.material.dispose(); }); }
   xf = pid ? { pid } : null;
   xfUI();
@@ -1081,7 +1085,14 @@ $('addbar').onclick = e => {
   if (k === 'import') return $('meshIn').click();
   const id = newId();
   const f = k === 'hole' ? { id, name: 'Hole', type: 'cylinder', op: 'cut', p: { d: 3.4, h: 30 } } : k === 'part' ? { id, name: 'New part', type: 'box', op: 'new', p: { w: 30, d: 20, h: 10 }, pos: [0, 0, 5] } : { id, name: T[k].label, type: k, op: 'add', p: JSON.parse(JSON.stringify(T[k].p)) };
-  if (!f.pos) { const s = Core.statsTris(bodies); f.pos = [0, 0, k === 'hole' ? 0 : Math.max(0, s.max[2]) + (k === 'sphere' ? f.p.d / 2 : (f.p.h || f.p.d || 10) / 2)]; }
+  // with a part selected, put the new shape on that part (and join / cut only that part); otherwise on top of everything
+  const pid = selIds()[0] ? partOfFeature(selIds()[0]) : null, pb = pid && bodies.find(b => b.id === pid);
+  if (!f.pos) {
+    const s = pb ? pb.stats : Core.statsTris(bodies), cx = pb ? (s.min[0] + s.max[0]) / 2 : 0, cy = pb ? (s.min[1] + s.max[1]) / 2 : 0;
+    if (k === 'hole') { f.pos = [cx, cy, pb ? (s.min[2] + s.max[2]) / 2 : 0]; if (pb) f.p.h = Math.round((s.max[2] - s.min[2] + 2) * 100) / 100; }
+    else f.pos = [cx, cy, Math.max(0, s.max[2]) + (k === 'sphere' ? f.p.d / 2 : (f.p.h || f.p.d || 10) / 2) - (pb && k !== 'part' ? 0.01 : 0)];
+  }
+  if (pb && k !== 'part' && bodies.length > 1) f.into = pid;
   commit(() => model.features.push(f)); select(id);
 };
 const numIn = (fid, path, v, label) => `<label class="fld">${label}<input type="number" step="any" inputmode="decimal" data-f="${fid}" data-k="${path}" value="${v}"></label>`;
@@ -1098,6 +1109,7 @@ function renderFeats() {
       body = `<div class="fb">
        <div class="row" style="grid-template-columns:2fr 1fr"><label class="fld">Name<input data-f="${fid}" data-k="name" value="${esc(f.name)}"></label>
        <label class="fld">Operation<select data-f="${fid}" data-k="op">${[['add', 'Add (join)'], ['cut', 'Cut'], ['new', 'New body / part']].map(([v, l]) => `<option value="${v}"${f.op === v ? ' selected' : ''}>${l}</option>`).join('')}</select></label></div>
+       ${(f.op === 'add' || f.op === 'cut') && f.type !== 'split' && bodies.length > 1 ? `<label class="fld">${f.op === 'cut' ? 'Cuts' : 'Joins'}<select data-f="${fid}" data-k="into"><option value=""${f.into ? '' : ' selected'}>${f.op === 'cut' ? 'Every part it reaches' : 'The part it touches'}</option>${bodies.map(b => `<option value="${esc(b.id)}"${f.into === b.id ? ' selected' : ''}>${esc(b.name)}</option>`).join('')}</select></label>` : ''}
        <div class="lbl">Size (mm)</div><div class="row">${dims}</div>
        ${f.type === 'prism' ? `<label class="fld">Outline points x,y (mm), one per line<textarea data-f="${fid}" data-k="pts">${esc(f.p.pts.map(q => q.join(', ')).join('\n'))}</textarea></label>` : ''}
        ${f.type === 'split' ? `<p class="note">Splits part “${esc((bodies.find(b => b.id === f.p.target) || {}).name || f.p.target || 'last part')}” in two. Delete this feature to join it again.</p>` : `<div class="lbl">Centre position (mm)</div><div class="row">${['X', 'Y', 'Z'].map((a, j) => numIn(fid, 'pos.' + j, f.pos[j], a)).join('')}</div>
@@ -1176,7 +1188,7 @@ $('feats').addEventListener('click', e => {
   if (act === 'del') { commit(() => model.features.splice(i, 1)); sel = null; renderFeats(); drawGhost(); }
   if (act === 'dup' || act === 'mirror') {
     const c = JSON.parse(JSON.stringify(model.features[i])); c.id = newId(); c.name += act === 'dup' ? ' copy' : ' mirrored';
-    if (act === 'dup') c.pos[0] += 10; else { c.pos[0] = -c.pos[0]; c.rot[1] = -c.rot[1]; c.rot[2] = -c.rot[2]; if (c.type === 'prism') c.p.pts = c.p.pts.map(q => [-q[0], q[1]]); }
+    if (act === 'dup') c.pos[0] += 10; else { c.pos[0] = -c.pos[0]; c.rot[1] = -c.rot[1]; c.rot[2] = -c.rot[2]; if (c.type === 'prism') c.p.pts = c.p.pts.map(q => [-q[0], q[1]]); if (c.type === 'mesh') { const d = Core.meshes.get(c.p.ref); if (d) { const m2 = new Float32Array(d); for (let k = 0; k < m2.length; k += 3) m2[k] = -m2[k]; const ref = 'm' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5); Core.meshes.set(ref, m2); c.p.ref = ref; } } }
     commit(() => model.features.splice(i + 1, 0, c)); select(c.id);
   }
 }));
@@ -1184,7 +1196,7 @@ $('feats').addEventListener('click', e => {
   const t = e.target, id = t.dataset.f, k = t.dataset.k; if (!id || !k) return;
   commit(() => {
     const f = model.features.find(x => x.id === id); if (!f) return;
-    if (k === 'name') f.name = t.value; else if (k === 'op') f.op = t.value;
+    if (k === 'name') f.name = t.value; else if (k === 'op') f.op = t.value; else if (k === 'into') { if (t.value) f.into = t.value; else delete f.into; }
     else if (k === 'pts') f.p.pts = t.value.split(/\n|;/).map(l => l.split(/[ ,]+/).filter(Boolean).map(Number)).filter(q => q.length >= 2 && q.every(isFinite));
     else { const [a, b] = k.split('.'); const v = parseFloat(t.value); if (isFinite(v)) f[a][b] = v; }
   });
@@ -1445,10 +1457,12 @@ function partProject(id, m = model, bs = bodies) {
   let keep;
   if (s < 0 || feats.some(f => f.type === 'split' && !f.hidden)) keep = feats.slice(); // splits involved: keep the full history, show only this part
   else {
+    const own = {}; for (const x of bs) for (const fid of x.feats || []) own[fid] = x.id;
     let e = s + 1; while (e < feats.length && !(feats[e].op === 'new' || feats[e].type === 'split')) e++;
     const mn = b.stats.min.map(v => v - 0.5), mx = b.stats.max.map(v => v + 0.5);
     const touches = f => { for (const p of Core.featurePolys(f)) for (const v of p.v) if (v.p.every((x, q) => x >= mn[q] && x <= mx[q])) return true; return false; };
-    keep = feats.filter((f, k) => (k >= s && k < e && f.op !== 'cut') || (k > s && f.op === 'cut' && touches(f)));
+    const mine = (f, k) => f.op !== 'cut' && (Object.keys(own).length ? own[f.id] === id : k >= s && k < e);
+    keep = feats.filter((f, k) => mine(f, k) || (k > s && f.op === 'cut' && (f.into ? f.into === id : touches(f))));
     if (keep[0]) keep[0] = { ...keep[0], op: 'add' };
   }
   const ids = new Set(keep.map(f => f.id));
@@ -1813,7 +1827,10 @@ function pasteClip(dupOffset) {
   let src = clip; if (!src) try { src = JSON.parse(localStorage.getItem('partsmith.clip') || 'null'); } catch (e) {}
   if (!src || !src.length) return toast('Nothing to paste');
   const ids = new Set(model.features.map(f => f.id)); let n = model.features.length + 1; const added = [];
-  for (const f of src) { const c = JSON.parse(JSON.stringify(f)); while (ids.has('f' + n)) n++; c.id = 'f' + n; ids.add(c.id); if (dupOffset) c.pos[0] += dupOffset; added.push(c); }
+  const ren = {};
+  for (const f of src) { const c = JSON.parse(JSON.stringify(f)); while (ids.has('f' + n)) n++; ren[c.id] = 'f' + n; c.id = 'f' + n; ids.add(c.id); if (dupOffset) c.pos[0] += dupOffset; added.push(c); }
+  // links between copied features follow the copies (a duplicated part's pins join the duplicate, not the original)
+  for (const c of added) { if (c.into && ren[c.into]) c.into = ren[c.into]; if (c.p && c.p.target && ren[c.p.target]) c.p.target = ren[c.p.target]; }
   commit(() => model.features.push(...added)); selectMany(added.map(f => f.id));
 }
 function dupSel() { const ids = new Set(selIds()); if (!ids.size) return toast('Select features first'); const keep = clip; clip = model.features.filter(f => ids.has(f.id)); pasteClip(10); clip = keep; }
@@ -2129,7 +2146,7 @@ function repairSelected() {
 
 /* ---------- app actions the assistant can run ---------- */
 function partIdOf(ref) { if (!ref) return selIds()[0] ? partOfFeature(selIds()[0]) : (bodies[0] && bodies[0].id); if (bodies.some(b => b.id === ref)) return ref; return partOfFeature(ref) || null; }
-function xformPart(pid, kind, axis, val) { const keep = xf; xf = { pid }; const c = xfCentre(); if (!c) { xf = keep; return false; } xf.c = c; applyXform(kind, axis, val); xf = keep; return true; }
+function xformPart(pid, kind, axis, val) { if (splitBound(pid)) { toast(SPLIT_MSG); return false; } const keep = xf; xf = { pid }; const c = xfCentre(); if (!c) { xf = keep; return false; } xf.c = c; applyXform(kind, axis, val); xf = keep; return true; }
 const AX = v => typeof v === 'number' ? Math.max(0, Math.min(2, v | 0)) : ({ x: 0, y: 1, z: 2 })[String(v || 'z').toLowerCase()] ?? 2;
 const v3n = v => Array.isArray(v) && v.length >= 3 && v.slice(0, 3).every(n => isFinite(+n)) ? v.slice(0, 3).map(Number) : null;
 async function runActions(list) {
@@ -2188,33 +2205,37 @@ const SYS = `You are the design assistant inside Partsmith, a browser CAD tool w
 The model is an ordered list of solid features. Units: millimetres. Z is up; the print bed / ground is the XY plane at z = 0.
 
 Feature schema:
-{"id":"f3","name":"Short name","type":"box|cylinder|sphere|cone|torus|prism","op":"add|cut|new","p":{...},"pos":[x,y,z],"rot":[rx,ry,rz]}
+{"id":"f3","name":"Short name","type":"box|cylinder|sphere|cone|torus|prism","op":"add|cut|new","p":{...},"pos":[x,y,z],"rot":[rx,ry,rz],"into":"<part id, optional>"}
+Only these types exist. Build anything else from them: a hole is a cylinder with op "cut"; a tube is a cylinder plus a smaller cylinder cut with the same "into"; a slot is a box cut; a hex is a 6-point prism; a chamfer/countersink is a cone cut.
 - box p: {"w": X size, "d": Y size, "h": Z size}
 - cylinder p: {"d": diameter, "h": length along local Z}
 - sphere p: {"d": diameter}
 - cone p: {"d1": diameter at local -Z, "d2": diameter at local +Z (0 = point), "h": height}
 - torus p: {"D": ring centreline diameter, "d": tube diameter}, ring lies in the local XY plane
 - mesh p: {"ref": "...", "s": scale}: an IMPORTED STL/OBJ. You cannot see its shape, only its size from pos and the overall model size. Keep its ref unchanged; you may move, rotate, scale, cut into it or add to it.
-- split (op must be "split") p: {"a": axis 0=X 1=Y 2=Z, "at": plane position in mm, "target": id of the feature that started the part to split}: cuts that part in two along the plane, e.g. to print a large part in halves. The low side keeps the part; the high side becomes a new part whose id is the split feature's id. Later features see both parts. pos/rot are ignored.
+- split (op must be "split") p: {"a": axis 0=X 1=Y 2=Z, "at": plane position in mm, "target": id of the feature that started the part to split}: cuts that part in two along the plane, e.g. to print a large part in halves. The low side keeps the part; the high side becomes a new part whose id is the split feature's id. Later features see both parts. pos/rot are ignored. Parts made by a split stay exactly where they were cut and cannot be moved with move_part.
 - prism p: {"pts": [[x,y],...] outline in local XY, "h": thickness along local Z}. Use for L-brackets, gussets, wedges, hexagons, custom profiles. Simple (non self-intersecting) outlines only.
 - pos is the CENTRE of the shape (centre of its bounding box before rotation). A 3 mm plate on the bed has pos z = 1.5.
 - rot is in degrees, Euler XYZ. Cylinder along X: rot [0,90,0]. Along Y: rot [90,0,0].
 - optional "hidden": true.
 
 Ops, evaluated top to bottom:
-- "add" unions the shape into the current part (the most recent part; the first add starts part 1).
-- "new" starts a separate part (a separate body = separate printable STL and separate Fusion body). Use it for lids, covers, pins, clips, multi-piece assemblies, or when the user wants something split into printable pieces. Everything "add"ed after it joins that new part.
-- "cut" subtracts from EVERY part made so far. Make cut tools overshoot the faces they pass through by at least 0.5 mm.
-To split one part into two printable pieces: duplicate its features as a second part ("new"), then cut away the opposite halves from each with big boxes, placed so each cut only touches the part it is meant for, or order features so each cut comes right after the part it trims and before the next part starts (cuts only affect parts that already exist).
+- "new" starts a separate part (a separate body = separate printable STL and separate Fusion body). Use it for lids, covers, pins, clips, multi-piece assemblies. Its id is the part id.
+- "add" unions the shape into a part: the part named by "into", otherwise the part whose bounds it touches, otherwise the most recent part. The first feature always starts part 1.
+- "cut" subtracts from the part named by "into", or, without "into", from EVERY part that exists at that point and that it reaches. Make cut tools overshoot the faces they pass through by at least 0.5 mm.
+- With more than one part, always give add and cut features an "into".
+- Every added shape must overlap its part by at least 0.5 mm (sitting exactly on a face is not enough to be safe); a shape that touches nothing becomes a floating piece that prints as a loose blob.
+To split a part into printable pieces, use a split feature (preferred), then add alignment pins / snap fits to each half with "into". Do not try to copy and trim a part by hand.
+Snap fits and pins: pin diameter at least 4 mm; for a slotted snap pin, each prong at least 1.2 mm thick and the slot at most 1/3 of the diameter; the barb must overlap the prongs; the mating hole is 0.2–0.3 mm bigger and its cut has "into" the other part. Print pins upright when possible.
 
 Markup: the user can place numbered pins (#1, #2…) on the model surface with notes, and rulers (R1, R2…) measuring between two points. They are listed with world coordinates below the model. When the user mentions #n or Rn, or a pin has a note, use those positions to find the features involved (compare with feature pos and sizes) and act on them. Mention pins by number in your reply. Pins and rulers are not features: do not add them to features or changes.
-Order matters: a cut removes material from EVERY part that exists before it in the list, including separate "new" parts. So always add a new separate part (lid, cover, clip) at the END of the list, after all cuts meant for other parts, and never place it inside a volume that a later cut removes. Before replying, check the "Parts ACTUALLY BUILT" list; if a part you added earlier is missing there, say so plainly and fix the cause (move it to the end or change the cut) instead of re-adding it.
+Order matters: a cut without "into" removes material from EVERY part that exists before it in the list, including separate "new" parts. Give cuts an "into", add new separate parts (lid, cover, clip) at the END of the list, and never place one inside a volume that a later cut removes. Before replying, check the "Parts ACTUALLY BUILT" list; if a part you added earlier is missing there, say so plainly and fix the cause (move it to the end or change the cut) instead of re-adding it.
 The user can also draw sketches that become box, cylinder or prism features (named "Sketch extrude…"); treat them like any other feature.
 Design rules: realistic sizes; walls at least 1.6 mm for FDM printing; avoid unsupported overhangs past 45° where easy; clearance holes M2 2.4, M2.5 2.9, M3 3.4, M4 4.5, M5 5.5; M3 heat-set inserts 4.0 mm hole; press-fit clearance 0.2 mm, sliding fit 0.3–0.4 mm. Keep existing feature ids for features you keep; give new features new unique ids. Use clear names (they become Fusion parameter names). Keep models under about 1500 features.
 
 Imported meshes: each mesh feature's health is listed below the model (open edges, flipped or degenerate triangles). Bad meshes make booleans and Fusion conversion fail, so repair them before cutting into them when the user asks, or when they ask to combine/cut/convert a broken mesh. Repair is an action (below); its "fusion" option also adds Fusion 360's own Mesh > Repair step to the exported script: "stitch" (stitch and remove, default), "holes" (close holes), "wrap" (shrink-wrap, for very broken scans), "rebuild" (remesh), or "none".
 
-PART OWNERSHIP: an "add" feature joins the part whose bounds it touches (after a split there are several parts). To be explicit, set "into":"<part id>" on the add feature (part id = id of the feature that starts the part, or of the split feature for the split-off half). Every added piece must overlap the part it belongs to by at least 0.5 mm, or it prints as a loose floating piece. For snap-fit pins/hooks: neck at least 1.2 mm thick per prong (3 nozzle widths), slot no wider than 1/3 of the pin diameter, barb overlapping the neck, and leave 0.2-0.3 mm clearance in the mating hole.
+PART OWNERSHIP: an "add" feature joins the part whose bounds it touches (after a split there are several parts). When there is more than one part, ALWAYS set "into":"<part id>" on add AND cut features. A cut without "into" cuts every part it reaches: a socket/hole for one part must have "into" or it will also eat the mating pin of the other part. Set "into" on the add feature (part id = id of the feature that starts the part, or of the split feature for the split-off half). Every added piece must overlap the part it belongs to by at least 0.5 mm, or it prints as a loose floating piece. For snap-fit pins/hooks: neck at least 1.2 mm thick per prong (3 nozzle widths), slot no wider than 1/3 of the pin diameter, barb overlapping the neck, and leave 0.2-0.3 mm clearance in the mating hole.
 
 APP CONTROL: you can operate the app with an optional "actions" array, run in order AFTER any model changes. Use them whenever the user asks you to do something in the app (view, select, repair, move, export, draw, measure…). Part ids are the id of the feature that starts the part.
 - {"do":"repair","id":"f3","fusion":"stitch|holes|wrap|rebuild|none"} (omit id = every mesh)
@@ -2418,16 +2439,63 @@ function partsText() {
   if (!bodies.length) return '(no solid parts, everything is empty)';
   return bodies.map((b, i) => `${i + 1}. "${b.name}" (starts at feature ${b.id || '?'}): ${b.stats.size.map(mm).join(' x ')} mm, ${mm(b.stats.volume / 1000)} cm³, spans x ${mm(b.stats.min[0])}..${mm(b.stats.max[0])}, y ${mm(b.stats.min[1])}..${mm(b.stats.max[1])}, z ${mm(b.stats.min[2])}..${mm(b.stats.max[2])}`).join('\n');
 }
+// The assistant sometimes uses CAD words the engine doesn't know ("hole", "tube", radius, {x,y,z}...).
+// Map them onto supported features instead of silently turning them into a default 20 mm box.
+const TYPE_ALIAS = { cube: 'box', cuboid: 'box', block: 'box', rect: 'box', rectangle: 'box', plate: 'box', slab: 'box', wedge: 'prism', polygon: 'prism', extrude: 'prism', extrusion: 'prism', cyl: 'cylinder', rod: 'cylinder', pin: 'cylinder', peg: 'cylinder', post: 'cylinder', disc: 'cylinder', disk: 'cylinder', hole: 'cylinder', boss: 'cylinder', standoff: 'cylinder', ball: 'sphere', dome: 'sphere', ring: 'torus', donut: 'torus', frustum: 'cone', countersink: 'cone', chamfer_cone: 'cone' };
+const OP_ALIAS = { subtract: 'cut', difference: 'cut', remove: 'cut', hole: 'cut', minus: 'cut', union: 'add', join: 'add', merge: 'add', plus: 'add', body: 'new', part: 'new', separate: 'new' };
+const AXIS_ROT = { x: [0, 90, 0], y: [90, 0, 0], z: [0, 0, 0] };
+const vec3 = v => v && typeof v === 'object' && !Array.isArray(v) && ('x' in v || 'y' in v || 'z' in v) ? [+v.x || 0, +v.y || 0, +v.z || 0] : v;
+function normalizeFeature(f, warn) {
+  if (!f || typeof f !== 'object') return f;
+  f = { ...f }; const p = { ...(f.p || f.params || f.parameters || {}) };
+  let t = String(f.type || '').toLowerCase().replace(/[\s-]/g, '_');
+  if (t === 'hole' && !f.op) f.op = 'cut';
+  if (t === 'tube' || t === 'pipe' || t === 'hollow_cylinder') { // a tube is a cylinder minus a cylinder: expand into two features
+    const od = +(p.od || p.d || (p.r ? p.r * 2 : 0) || 20), id_ = +(p.id || p.d_in || p.inner || (p.ri ? p.ri * 2 : 0) || od * 0.6), h = +(p.h || p.height || p.length || 20);
+    const base = { ...f, type: 'cylinder', p: { d: od, h } }; delete base.params; delete base.parameters;
+    return [normalizeFeature(base, warn), normalizeFeature({ id: (f.id || 'tube') + '_bore', name: (f.name || 'Tube') + ' bore', type: 'cylinder', op: 'cut', into: f.op === 'new' ? f.id : f.into, p: { d: Math.min(id_, od - 0.4), h: h + 0.2 }, pos: f.pos, rot: f.rot, axis: f.axis }, warn)];
+  }
+  if (TYPE_ALIAS[t]) t = TYPE_ALIAS[t];
+  if (t && !Core.TYPES[t]) { warn && warn.push(`“${f.name || f.id || 'A feature'}” used an unknown shape "${f.type}"; it was built as a box`); }
+  if (t) f.type = t;
+  const op = String(f.op || f.operation || '').toLowerCase(); if (op) f.op = OP_ALIAS[op] || op; delete f.operation;
+  // parameter names
+  const pick = (...ks) => { for (const k of ks) if (p[k] !== undefined && p[k] !== null && p[k] !== '') return +p[k]; };
+  if (f.type === 'box') { if (Array.isArray(p.size)) [p.w, p.d, p.h] = p.size; const w = pick('w', 'width', 'x', 'length', 'l'), d = pick('d', 'depth', 'y'), h = pick('h', 'height', 'z', 'thickness', 't'); Object.assign(p, w !== undefined && { w }, d !== undefined && { d }, h !== undefined && { h }); }
+  if (f.type === 'cylinder' || f.type === 'sphere') { const r = pick('r', 'radius'); const d = pick('d', 'dia', 'diameter') ?? (r !== undefined ? r * 2 : undefined); if (d !== undefined) p.d = d; const h = pick('h', 'height', 'length', 'depth', 'thickness'); if (h !== undefined) p.h = h; }
+  if (f.type === 'cone') { const r1 = pick('r1'), r2 = pick('r2'); if (p.d1 === undefined && r1 !== undefined) p.d1 = r1 * 2; if (p.d2 === undefined && r2 !== undefined) p.d2 = r2 * 2; const h = pick('h', 'height', 'length'); if (h !== undefined) p.h = h; }
+  if (f.type === 'torus') { const R = pick('R'), r = pick('r'); if (p.D === undefined && R !== undefined) p.D = R * 2; if (p.d === undefined && r !== undefined && R !== undefined) p.d = r * 2; }
+  if (f.type === 'prism') { if (!p.pts && Array.isArray(p.points)) p.pts = p.points; if (!p.pts && Array.isArray(p.profile)) p.pts = p.profile; const h = pick('h', 'height', 'depth', 'thickness'); if (h !== undefined) p.h = h; if (Array.isArray(p.pts)) p.pts = p.pts.map(vec3).map(q => Array.isArray(q) ? q : [q.x, q.y]); }
+  f.p = p; delete f.params; delete f.parameters;
+  if (f.pos === undefined) f.pos = f.position ?? f.center ?? f.at; f.pos = vec3(f.pos); delete f.position; delete f.center;
+  if (f.rot === undefined) f.rot = f.rotation; f.rot = vec3(f.rot); delete f.rotation;
+  if (f.axis && !f.rot && AXIS_ROT[String(f.axis).toLowerCase()]) f.rot = AXIS_ROT[String(f.axis).toLowerCase()]; delete f.axis;
+  if (f.target && !f.into && f.type !== 'split') f.into = f.target;
+  return f;
+}
+const normalizeList = (list, warn) => (Array.isArray(list) ? list : list && typeof list === 'object' ? [list] : []).flatMap(f => { const r = normalizeFeature(f, warn); return Array.isArray(r) ? r : r ? [r] : []; });
 function applyChanges(ch) {
+  ch = { ...ch }; const warn = [];
+  ch.add = normalizeList(ch.add, warn);
+  ch.update = (Array.isArray(ch.update) ? ch.update : ch.update && typeof ch.update === 'object' ? [ch.update] : []).map(u => { const n = normalizeFeature({ ...u, type: u.type || (model.features.find(f => f.id === String(u.id)) || {}).type }, warn); return Array.isArray(n) ? n[0] : n; });
+  if (ch.delete !== undefined && !Array.isArray(ch.delete)) ch.delete = [ch.delete];
+  // ids the assistant reuses for new features would be renamed by the engine and break "into"/"target"/"after" links: rename them here and fix the links
+  // (a link to an id that already exists in the model keeps pointing at the existing feature)
+  const existing = new Set(model.features.map(f => f.id)), used = new Set(existing), ren = {};
+  for (const f of ch.add) { const id0 = String(f.id || ''); let id = id0.replace(/[^\w-]/g, '').slice(0, 24); if (!id || used.has(id)) { let k = model.features.length + 1; do id = 'f' + k++; while (used.has(id)); if (id0 && !existing.has(id0)) ren[id0] = id; } f.id = id; used.add(id); }
+  const fix = v => v && ren[v] ? ren[v] : v;
+  for (const f of ch.add) { if (f.into) f.into = fix(f.into); if (f.p && f.p.target) f.p.target = fix(f.p.target); }
+  ch._warn = warn;
+
   const add = Array.isArray(ch.add) ? ch.add : [], upd = Array.isArray(ch.update) ? ch.update : [], del = new Set(Array.isArray(ch.delete) ? ch.delete.map(String) : []);
   let feats = model.features.filter(f => !del.has(f.id)).map(f => JSON.parse(JSON.stringify(f)));
   for (const u of upd) { const f = feats.find(x => x.id === String(u && u.id)); if (!f) continue;
-    for (const k of ['name', 'type', 'op', 'pos', 'rot', 'hidden']) if (u[k] !== undefined) f[k] = u[k];
+    for (const k of ['name', 'type', 'op', 'pos', 'rot', 'hidden', 'into']) if (u[k] !== undefined) f[k] = u[k];
     if (u.p && typeof u.p === 'object') f.p = { ...f.p, ...u.p }; }
   const startsPart = add.length && add[0] && add[0].op === 'new'; // a new part placed mid-list would be cut by the older parts' cuts
   const at = ch.after && !startsPart ? feats.findIndex(f => f.id === String(ch.after)) : -1;
   if (at >= 0) feats.splice(at + 1, 0, ...add); else feats.push(...add);
-  return { feats, n: { add: add.length, upd: upd.length, del: del.size } };
+  return { feats, warn: ch._warn, n: { add: add.length, upd: upd.length, del: del.size } };
 }
 function _unusedParse(text) {
   const a = text.indexOf('{'), b = text.lastIndexOf('}'); if (a < 0 || b <= a) return null;
@@ -2493,10 +2561,11 @@ async function send() {
       replyEl.textContent = String(out.reply || 'Done.');
       const before = model.features.length, beforeIds = new Set(model.features.map(f => f.id)), beforeFeats = JSON.parse(JSON.stringify(model.features));
       if (Array.isArray(out.features) && out.features.length) {
-        commit(() => { model.features = out.features; if (out.name) model.name = String(out.name); });
+        const warn = [], nf = normalizeList(out.features, warn); if (warn.length) meta(warn.join('\n'));
+        commit(() => { model.features = nf; if (out.name) model.name = String(out.name); });
         sel = null; setTimeout(() => fit(), 200);
       } else if (out.changes && typeof out.changes === 'object') {
-        const r = applyChanges(out.changes);
+        const r = applyChanges(out.changes); if (r.warn && r.warn.length) meta(r.warn.join('\n'));
         commit(() => { model.features = r.feats; if (out.name) model.name = String(out.name); });
         sel = null;
         if (model.features.length < r.feats.length) meta(`${r.feats.length - model.features.length} features were over the 2000-feature limit and were not added.`);

@@ -311,7 +311,7 @@ const Core = (() => {
     return {
       id: String((f && f.id) || 'f' + (i + 1)).replace(/[^\w-]/g, '').slice(0, 24) || 'f' + (i + 1),
       name: String((f && f.name) || T.label).slice(0, 60),
-      type, op: type === 'split' ? 'split' : ['add', 'cut', 'new'].includes(f && f.op) ? f.op : 'add', ...(f && f.into && f.op !== 'new' && f.op !== 'cut' ? { into: String(f.into).replace(/[^\w-]/g, '').slice(0, 24) } : {}),
+      type, op: type === 'split' ? 'split' : ['add', 'cut', 'new'].includes(f && f.op) ? f.op : 'add', ...(f && f.into && f.op !== 'new' && type !== 'split' ? { into: String(f.into).replace(/[^\w-]/g, '').slice(0, 24) } : {}),
       p, pos: v3(f && f.pos, 0), rot: v3(f && f.rot, 0), hidden: !!(f && f.hidden),
     };
   }
@@ -345,8 +345,12 @@ const Core = (() => {
       case 'prism': return prism(p.pts, p.h);
       case 'mesh': {
         const a = meshes.get(p.ref), out = []; if (!a) return out;
+        // inside-out files (negative signed volume) would make every boolean fail: wind them the right way round
+        let sv = 0; for (let i = 0; i + 8 < a.length; i += 9) sv += a[i] * (a[i + 4] * a[i + 8] - a[i + 5] * a[i + 7]) - a[i + 1] * (a[i + 3] * a[i + 8] - a[i + 5] * a[i + 6]) + a[i + 2] * (a[i + 3] * a[i + 7] - a[i + 4] * a[i + 6]);
+        const fl = sv < 0;
         for (let i = 0; i + 8 < a.length; i += 9) {
-          const q = [[a[i] * p.s, a[i + 1] * p.s, a[i + 2] * p.s], [a[i + 3] * p.s, a[i + 4] * p.s, a[i + 5] * p.s], [a[i + 6] * p.s, a[i + 7] * p.s, a[i + 8] * p.s]];
+          const v0 = [a[i] * p.s, a[i + 1] * p.s, a[i + 2] * p.s], v1 = [a[i + 3] * p.s, a[i + 4] * p.s, a[i + 5] * p.s], v2 = [a[i + 6] * p.s, a[i + 7] * p.s, a[i + 8] * p.s];
+          const q = fl ? [v0, v2, v1] : [v0, v1, v2];
           const nn = cross(sub(q[1], q[0]), sub(q[2], q[0])); if (Math.hypot(...nn) < 1e-12) continue;
           const pl = mk(q, [norm(nn)]); if (pl) out.push(pl);
         }
@@ -415,14 +419,16 @@ const Core = (() => {
       if (f.op !== 'new' && !(f.op === 'add' && bodies.length > 1)) { // adds into one of several parts are resolved one at a time
         const boxes = [bbox(ps)];
         while (j < feats.length && j - i < 300) {
-          const g = feats[j]; if (g.op !== f.op || g.hidden) break;
+          const g = feats[j]; if (g.op !== f.op || g.hidden || (g.into || '') !== (f.into || '')) break;
           const gp = featurePolys(g); if (!gp.length) break;
           const gb = bbox(gp); if (!disjoint(gb, boxes)) break;
           boxes.push(gb); tool = tool.concat(gp); j++;
         }
       }
       const ids = feats.slice(i, j).map(g => g.id);
-      if (f.op === 'cut') { const k = touched(bodies, bbox(tool)); bodies = bodies.map((b, q) => ({ ...b, polys: subtract(b.polys, tool), bb: null, feats: q === k ? [...(b.feats || []), ...ids] : b.feats })); }
+      if (f.op === 'cut') { // a cut with "into" only cuts that part (e.g. a socket in the lid must not eat the pin of the base); otherwise it cuts every part it reaches
+        const only = f.into ? bodies.findIndex(b => b.id === f.into) : -1, k = only >= 0 ? only : touched(bodies, bbox(tool));
+        bodies = bodies.map((b, q) => only >= 0 && q !== only ? b : ({ ...b, polys: subtract(b.polys, tool), bb: null, feats: q === k ? [...(b.feats || []), ...ids] : b.feats })); }
       else if (f.op === 'new' || !bodies.length) bodies = [...bodies, { name: f.name, id: f.id, polys: tool, feats: ids }];
       else {
         // join the part named by "into", else the part this shape touches, else the most recent part
@@ -821,8 +827,9 @@ class Builder:
                 self._place(body, pl)
             body.name = label
             if op == 'cut':
-                n = len(self.bodies)
-                for i, t in enumerate(self.bodies):
+                targets = [self.bodies[into]] if into is not None and 0 <= into < len(self.bodies) else list(self.bodies)
+                n = len(targets)
+                for i, t in enumerate(targets):
                     try:
                         self._combine(t, body, OPS.CutFeatureOperation, i < n - 1)
                     except Exception:
@@ -873,7 +880,7 @@ class Builder:
         const R = rotMat(f.rot), col = j => `(${fmt(R[0][j])}, ${fmt(R[1][j])}, ${fmt(R[2][j])})`;
         pl = `((${f.pos.map(fmt).join(', ')}), ${col(0)}, ${col(1)}, ${col(2)})`;
       }
-      const into = f.op === 'add' && owners && owners[f.id] ? pyIndex(owners[f.id]) : -1;
+      const into = f.op === 'add' && owners && owners[f.id] ? pyIndex(owners[f.id]) : f.op === 'cut' && f.into && parts.some(x => x.id === f.into) ? pyIndex(f.into) : -1;
       out.push(`    b.run(${L}, ${py(f.op)}, lambda: ${make}, ${pl}${into >= 0 ? ', ' + into : ''})`);
     }
     if (model.only) { const k = parts.findIndex(x => x.id === model.only); if (k >= 0 && !parts[k].mesh) out.push(`    b.keep_only(${parts.slice(0, k).filter(x => !x.mesh).length})`); }
