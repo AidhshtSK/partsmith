@@ -311,7 +311,7 @@ const Core = (() => {
     return {
       id: String((f && f.id) || 'f' + (i + 1)).replace(/[^\w-]/g, '').slice(0, 24) || 'f' + (i + 1),
       name: String((f && f.name) || T.label).slice(0, 60),
-      type, op: type === 'split' ? 'split' : ['add', 'cut', 'new'].includes(f && f.op) ? f.op : 'add',
+      type, op: type === 'split' ? 'split' : ['add', 'cut', 'new'].includes(f && f.op) ? f.op : 'add', ...(f && f.into && f.op !== 'new' && f.op !== 'cut' ? { into: String(f.into).replace(/[^\w-]/g, '').slice(0, 24) } : {}),
       p, pos: v3(f && f.pos, 0), rot: v3(f && f.rot, 0), hidden: !!(f && f.hidden),
     };
   }
@@ -377,6 +377,16 @@ const Core = (() => {
   // Runs of consecutive cuts (or adds) whose shapes don't touch each other are merged into one
   // tool and applied in a single boolean: far fewer BSP rebuilds than one boolean per feature.
   const disjoint = (b, list) => list.every(o => { for (let i = 0; i < 3; i++) if (b.mx[i] < o.mn[i] - EPS || o.mx[i] < b.mn[i] - EPS) return true; return false; });
+  // index of the part whose bounding box overlaps (or touches) a shape the most; -1 if it touches none
+  function touched(bodies, tb) {
+    let best = -1, bv = 0;
+    bodies.forEach((b, q) => {
+      if (!b.polys.length) return; const bb = b.bb || (b.bb = bbox(b.polys)); let v = 1;
+      for (let a = 0; a < 3; a++) { const o = Math.min(bb.mx[a], tb.mx[a]) - Math.max(bb.mn[a], tb.mn[a]) + 0.02; if (o <= 0) { v = 0; break; } v *= o; }
+      if (v > bv) { bv = v; best = q; }
+    });
+    return best;
+  }
   function evaluate(model) {
     const feats = model.rollback !== undefined ? model.features.slice(0, model.rollback) : model.features; // timeline roll-back
     let bodies = [], start = 0;
@@ -395,14 +405,14 @@ const Core = (() => {
           const box = (l, h) => featurePolys({ type: 'box', p: { w: h[0] - l[0], d: h[1] - l[1], h: h[2] - l[2] }, pos: [0, 1, 2].map(q => (l[q] + h[q]) / 2), rot: [0, 0, 0] });
           const hiLo = lo.slice(), loHi = hi.slice(); hiLo[ax] = f.p.at; loHi[ax] = f.p.at;
           const A = subtract(b.polys, box(hiLo, hi)), B = subtract(b.polys, box(lo, loHi));
-          bodies = [...bodies.slice(0, k), { ...b, polys: A }, { name: f.name, id: f.id, polys: B }, ...bodies.slice(k + 1)];
+          bodies = [...bodies.slice(0, k), { ...b, polys: A, bb: null }, { name: f.name, id: f.id, polys: B, feats: [f.id] }, ...bodies.slice(k + 1)];
         }
         evalCache[i] = { key: fkey(f), bodies }; i++; continue;
       }
       const ps = f.hidden ? [] : featurePolys(f);
       if (!ps.length) { evalCache[i] = { key: fkey(f), bodies }; i++; continue; }
       let tool = ps.slice(), j = i + 1;
-      if (f.op !== 'new') {
+      if (f.op !== 'new' && !(f.op === 'add' && bodies.length > 1)) { // adds into one of several parts are resolved one at a time
         const boxes = [bbox(ps)];
         while (j < feats.length && j - i < 300) {
           const g = feats[j]; if (g.op !== f.op || g.hidden) break;
@@ -411,9 +421,16 @@ const Core = (() => {
           boxes.push(gb); tool = tool.concat(gp); j++;
         }
       }
-      if (f.op === 'cut') bodies = bodies.map(b => ({ ...b, polys: subtract(b.polys, tool) }));
-      else if (f.op === 'new' || !bodies.length) bodies = [...bodies, { name: f.name, id: f.id, polys: tool }];
-      else { const last = bodies[bodies.length - 1]; bodies = [...bodies.slice(0, -1), { ...last, polys: union(last.polys, tool) }]; }
+      const ids = feats.slice(i, j).map(g => g.id);
+      if (f.op === 'cut') { const k = touched(bodies, bbox(tool)); bodies = bodies.map((b, q) => ({ ...b, polys: subtract(b.polys, tool), bb: null, feats: q === k ? [...(b.feats || []), ...ids] : b.feats })); }
+      else if (f.op === 'new' || !bodies.length) bodies = [...bodies, { name: f.name, id: f.id, polys: tool, feats: ids }];
+      else {
+        // join the part named by "into", else the part this shape touches, else the most recent part
+        let k = f.into ? bodies.findIndex(b => b.id === f.into) : -1;
+        if (k < 0 && bodies.length > 1) k = touched(bodies, bbox(tool));
+        if (k < 0) k = bodies.length - 1;
+        const t = bodies[k]; bodies = bodies.map((b, q) => q === k ? { ...t, polys: union(t.polys, tool), bb: null, feats: [...(t.feats || []), ...ids] } : b);
+      }
       for (let k = i; k < j; k++) evalCache[k] = { key: fkey(feats[k]), bodies: k === j - 1 ? bodies : null };
       i = j;
     }
@@ -422,6 +439,13 @@ const Core = (() => {
   }
 
   /* ---------- Measurement + exporters ---------- */
+  // number of separate solid pieces in a part (polygons connected through shared corners/edges)
+  function shells(polys) {
+    const par = new Map(), find = x => { while (par.get(x) !== x) { par.set(x, par.get(par.get(x))); x = par.get(x); } return x; };
+    const key = v => Math.round(v.p[0] * 200) + ',' + Math.round(v.p[1] * 200) + ',' + Math.round(v.p[2] * 200);
+    for (const p of polys) { const ks = p.v.map(key); for (const k of ks) if (!par.has(k)) par.set(k, k); for (let i = 1; i < ks.length; i++) { const a = find(ks[0]), b = find(ks[i]); if (a !== b) par.set(a, b); } }
+    const roots = new Set(); for (const k of par.keys()) roots.add(find(k)); return roots.size;
+  }
   function tris(polys, fn) { for (const p of polys) for (let i = 1; i < p.v.length - 1; i++) fn(p.v[0], p.v[i], p.v[i + 1], p); }
   function stats(bodies) {
     let vol = 0, n = 0; const all = [];
@@ -535,7 +559,7 @@ const Core = (() => {
       const { id, model, meshes: ms, layout } = e.data;
       try {
         for (const k in ms) meshes.set(k, ms[k]);
-        const bodies = evaluate(model), pack = bs => bs.filter(b => b.polys.length).map(b => Object.assign(meshData(b.polys, b.name), { id: b.id }));
+        const bodies = evaluate(model), pack = bs => bs.filter(b => b.polys.length).map(b => Object.assign(meshData(b.polys, b.name), { id: b.id, feats: b.feats || [b.id], pieces: shells(b.polys) }));
         const out = { id, bodies: pack(bodies), layout: layout ? pack(printLayout(layout.sel ? bodies.filter(b => layout.sel.includes(b.id)) : bodies, layout.gap, layout.bed, layout.orient)) : null };
         const tr = []; for (const b of [...out.bodies, ...(out.layout || [])]) tr.push(b.pos.buffer, b.nor.buffer, b.edges.buffer);
         self.postMessage(out, tr);
@@ -790,7 +814,7 @@ class Builder:
                 except Exception:
                     pass
 
-    def run(self, label, op, make, pl):
+    def run(self, label, op, make, pl, into=None):
         try:
             body = make()
             if pl:
@@ -806,7 +830,8 @@ class Builder:
                 if body.isValid:
                     self.feats.removeFeatures.add(body)
             elif op == 'add' and self.bodies:
-                self._combine(self.bodies[-1], body, OPS.JoinFeatureOperation, False)
+                tgt = self.bodies[into] if into is not None and 0 <= into < len(self.bodies) else self.bodies[-1]
+                self._combine(tgt, body, OPS.JoinFeatureOperation, False)
             else:
                 self.bodies.append(body)
             self.count += 1
@@ -816,7 +841,7 @@ class Builder:
   const slug = s => { let t = String(s).toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 22); if (!t || !/^[a-z]/.test(t)) t = 'p_' + t; return t; };
   const fmt = x => { const v = Math.round(x * 1e4) / 1e4; return (Object.is(v, -0) ? 0 : v).toString(); };
   const py = s => JSON.stringify(String(s));
-  function fusionScript(model) {
+  function fusionScript(model, owners) { // owners: feature id -> part id, from evaluate()
     const used = new Set();
     const pn = (f, k) => { let n = slug(f.name) + '_' + k; if (used.has(n)) n = slug(f.name) + '_' + f.id.replace(/\W/g, '') + '_' + k; used.add(n); return py(n); };
     const out = [], parts = []; // track parts like evaluate() does, to address bodies by index in Fusion
@@ -848,7 +873,8 @@ class Builder:
         const R = rotMat(f.rot), col = j => `(${fmt(R[0][j])}, ${fmt(R[1][j])}, ${fmt(R[2][j])})`;
         pl = `((${f.pos.map(fmt).join(', ')}), ${col(0)}, ${col(1)}, ${col(2)})`;
       }
-      out.push(`    b.run(${L}, ${py(f.op)}, lambda: ${make}, ${pl})`);
+      const into = f.op === 'add' && owners && owners[f.id] ? pyIndex(owners[f.id]) : -1;
+      out.push(`    b.run(${L}, ${py(f.op)}, lambda: ${make}, ${pl}${into >= 0 ? ', ' + into : ''})`);
     }
     if (model.only) { const k = parts.findIndex(x => x.id === model.only); if (k >= 0 && !parts[k].mesh) out.push(`    b.keep_only(${parts.slice(0, k).filter(x => !x.mesh).length})`); }
     return `${PY_LIB}
@@ -925,6 +951,6 @@ def run(context):
     return out;
   }
 
-  return { meshData, statsTris, stlTris, objTris, workerMain, meshes, parseMesh, exportMeshes, importMeshes, meshCheck: a => meshCheck(a).report, meshRepair, printLayout, autoOrient, TYPES, sanitize, sanitizeModel, evaluate, featurePolys, stats, stl, obj, zip, crc32, fusionScript, manifest, slug, rotMat, tris };
+  return { meshData, statsTris, stlTris, objTris, workerMain, meshes, parseMesh, exportMeshes, importMeshes, shells, meshCheck: a => meshCheck(a).report, meshRepair, printLayout, autoOrient, TYPES, sanitize, sanitizeModel, evaluate, featurePolys, stats, stl, obj, zip, crc32, fusionScript, manifest, slug, rotMat, tris };
 })();
 if (typeof module !== 'undefined') module.exports = Core;

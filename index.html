@@ -979,7 +979,7 @@ const Core = (() => {
     return {
       id: String((f && f.id) || 'f' + (i + 1)).replace(/[^\w-]/g, '').slice(0, 24) || 'f' + (i + 1),
       name: String((f && f.name) || T.label).slice(0, 60),
-      type, op: type === 'split' ? 'split' : ['add', 'cut', 'new'].includes(f && f.op) ? f.op : 'add',
+      type, op: type === 'split' ? 'split' : ['add', 'cut', 'new'].includes(f && f.op) ? f.op : 'add', ...(f && f.into && f.op !== 'new' && f.op !== 'cut' ? { into: String(f.into).replace(/[^\w-]/g, '').slice(0, 24) } : {}),
       p, pos: v3(f && f.pos, 0), rot: v3(f && f.rot, 0), hidden: !!(f && f.hidden),
     };
   }
@@ -1045,6 +1045,16 @@ const Core = (() => {
   // Runs of consecutive cuts (or adds) whose shapes don't touch each other are merged into one
   // tool and applied in a single boolean: far fewer BSP rebuilds than one boolean per feature.
   const disjoint = (b, list) => list.every(o => { for (let i = 0; i < 3; i++) if (b.mx[i] < o.mn[i] - EPS || o.mx[i] < b.mn[i] - EPS) return true; return false; });
+  // index of the part whose bounding box overlaps (or touches) a shape the most; -1 if it touches none
+  function touched(bodies, tb) {
+    let best = -1, bv = 0;
+    bodies.forEach((b, q) => {
+      if (!b.polys.length) return; const bb = b.bb || (b.bb = bbox(b.polys)); let v = 1;
+      for (let a = 0; a < 3; a++) { const o = Math.min(bb.mx[a], tb.mx[a]) - Math.max(bb.mn[a], tb.mn[a]) + 0.02; if (o <= 0) { v = 0; break; } v *= o; }
+      if (v > bv) { bv = v; best = q; }
+    });
+    return best;
+  }
   function evaluate(model) {
     const feats = model.rollback !== undefined ? model.features.slice(0, model.rollback) : model.features; // timeline roll-back
     let bodies = [], start = 0;
@@ -1063,14 +1073,14 @@ const Core = (() => {
           const box = (l, h) => featurePolys({ type: 'box', p: { w: h[0] - l[0], d: h[1] - l[1], h: h[2] - l[2] }, pos: [0, 1, 2].map(q => (l[q] + h[q]) / 2), rot: [0, 0, 0] });
           const hiLo = lo.slice(), loHi = hi.slice(); hiLo[ax] = f.p.at; loHi[ax] = f.p.at;
           const A = subtract(b.polys, box(hiLo, hi)), B = subtract(b.polys, box(lo, loHi));
-          bodies = [...bodies.slice(0, k), { ...b, polys: A }, { name: f.name, id: f.id, polys: B }, ...bodies.slice(k + 1)];
+          bodies = [...bodies.slice(0, k), { ...b, polys: A, bb: null }, { name: f.name, id: f.id, polys: B, feats: [f.id] }, ...bodies.slice(k + 1)];
         }
         evalCache[i] = { key: fkey(f), bodies }; i++; continue;
       }
       const ps = f.hidden ? [] : featurePolys(f);
       if (!ps.length) { evalCache[i] = { key: fkey(f), bodies }; i++; continue; }
       let tool = ps.slice(), j = i + 1;
-      if (f.op !== 'new') {
+      if (f.op !== 'new' && !(f.op === 'add' && bodies.length > 1)) { // adds into one of several parts are resolved one at a time
         const boxes = [bbox(ps)];
         while (j < feats.length && j - i < 300) {
           const g = feats[j]; if (g.op !== f.op || g.hidden) break;
@@ -1079,9 +1089,16 @@ const Core = (() => {
           boxes.push(gb); tool = tool.concat(gp); j++;
         }
       }
-      if (f.op === 'cut') bodies = bodies.map(b => ({ ...b, polys: subtract(b.polys, tool) }));
-      else if (f.op === 'new' || !bodies.length) bodies = [...bodies, { name: f.name, id: f.id, polys: tool }];
-      else { const last = bodies[bodies.length - 1]; bodies = [...bodies.slice(0, -1), { ...last, polys: union(last.polys, tool) }]; }
+      const ids = feats.slice(i, j).map(g => g.id);
+      if (f.op === 'cut') { const k = touched(bodies, bbox(tool)); bodies = bodies.map((b, q) => ({ ...b, polys: subtract(b.polys, tool), bb: null, feats: q === k ? [...(b.feats || []), ...ids] : b.feats })); }
+      else if (f.op === 'new' || !bodies.length) bodies = [...bodies, { name: f.name, id: f.id, polys: tool, feats: ids }];
+      else {
+        // join the part named by "into", else the part this shape touches, else the most recent part
+        let k = f.into ? bodies.findIndex(b => b.id === f.into) : -1;
+        if (k < 0 && bodies.length > 1) k = touched(bodies, bbox(tool));
+        if (k < 0) k = bodies.length - 1;
+        const t = bodies[k]; bodies = bodies.map((b, q) => q === k ? { ...t, polys: union(t.polys, tool), bb: null, feats: [...(t.feats || []), ...ids] } : b);
+      }
       for (let k = i; k < j; k++) evalCache[k] = { key: fkey(feats[k]), bodies: k === j - 1 ? bodies : null };
       i = j;
     }
@@ -1090,6 +1107,13 @@ const Core = (() => {
   }
 
   /* ---------- Measurement + exporters ---------- */
+  // number of separate solid pieces in a part (polygons connected through shared corners/edges)
+  function shells(polys) {
+    const par = new Map(), find = x => { while (par.get(x) !== x) { par.set(x, par.get(par.get(x))); x = par.get(x); } return x; };
+    const key = v => Math.round(v.p[0] * 200) + ',' + Math.round(v.p[1] * 200) + ',' + Math.round(v.p[2] * 200);
+    for (const p of polys) { const ks = p.v.map(key); for (const k of ks) if (!par.has(k)) par.set(k, k); for (let i = 1; i < ks.length; i++) { const a = find(ks[0]), b = find(ks[i]); if (a !== b) par.set(a, b); } }
+    const roots = new Set(); for (const k of par.keys()) roots.add(find(k)); return roots.size;
+  }
   function tris(polys, fn) { for (const p of polys) for (let i = 1; i < p.v.length - 1; i++) fn(p.v[0], p.v[i], p.v[i + 1], p); }
   function stats(bodies) {
     let vol = 0, n = 0; const all = [];
@@ -1203,7 +1227,7 @@ const Core = (() => {
       const { id, model, meshes: ms, layout } = e.data;
       try {
         for (const k in ms) meshes.set(k, ms[k]);
-        const bodies = evaluate(model), pack = bs => bs.filter(b => b.polys.length).map(b => Object.assign(meshData(b.polys, b.name), { id: b.id }));
+        const bodies = evaluate(model), pack = bs => bs.filter(b => b.polys.length).map(b => Object.assign(meshData(b.polys, b.name), { id: b.id, feats: b.feats || [b.id], pieces: shells(b.polys) }));
         const out = { id, bodies: pack(bodies), layout: layout ? pack(printLayout(layout.sel ? bodies.filter(b => layout.sel.includes(b.id)) : bodies, layout.gap, layout.bed, layout.orient)) : null };
         const tr = []; for (const b of [...out.bodies, ...(out.layout || [])]) tr.push(b.pos.buffer, b.nor.buffer, b.edges.buffer);
         self.postMessage(out, tr);
@@ -1458,7 +1482,7 @@ class Builder:
                 except Exception:
                     pass
 
-    def run(self, label, op, make, pl):
+    def run(self, label, op, make, pl, into=None):
         try:
             body = make()
             if pl:
@@ -1474,7 +1498,8 @@ class Builder:
                 if body.isValid:
                     self.feats.removeFeatures.add(body)
             elif op == 'add' and self.bodies:
-                self._combine(self.bodies[-1], body, OPS.JoinFeatureOperation, False)
+                tgt = self.bodies[into] if into is not None and 0 <= into < len(self.bodies) else self.bodies[-1]
+                self._combine(tgt, body, OPS.JoinFeatureOperation, False)
             else:
                 self.bodies.append(body)
             self.count += 1
@@ -1484,7 +1509,7 @@ class Builder:
   const slug = s => { let t = String(s).toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 22); if (!t || !/^[a-z]/.test(t)) t = 'p_' + t; return t; };
   const fmt = x => { const v = Math.round(x * 1e4) / 1e4; return (Object.is(v, -0) ? 0 : v).toString(); };
   const py = s => JSON.stringify(String(s));
-  function fusionScript(model) {
+  function fusionScript(model, owners) { // owners: feature id -> part id, from evaluate()
     const used = new Set();
     const pn = (f, k) => { let n = slug(f.name) + '_' + k; if (used.has(n)) n = slug(f.name) + '_' + f.id.replace(/\W/g, '') + '_' + k; used.add(n); return py(n); };
     const out = [], parts = []; // track parts like evaluate() does, to address bodies by index in Fusion
@@ -1516,7 +1541,8 @@ class Builder:
         const R = rotMat(f.rot), col = j => `(${fmt(R[0][j])}, ${fmt(R[1][j])}, ${fmt(R[2][j])})`;
         pl = `((${f.pos.map(fmt).join(', ')}), ${col(0)}, ${col(1)}, ${col(2)})`;
       }
-      out.push(`    b.run(${L}, ${py(f.op)}, lambda: ${make}, ${pl})`);
+      const into = f.op === 'add' && owners && owners[f.id] ? pyIndex(owners[f.id]) : -1;
+      out.push(`    b.run(${L}, ${py(f.op)}, lambda: ${make}, ${pl}${into >= 0 ? ', ' + into : ''})`);
     }
     if (model.only) { const k = parts.findIndex(x => x.id === model.only); if (k >= 0 && !parts[k].mesh) out.push(`    b.keep_only(${parts.slice(0, k).filter(x => !x.mesh).length})`); }
     return `${PY_LIB}
@@ -1593,7 +1619,7 @@ def run(context):
     return out;
   }
 
-  return { meshData, statsTris, stlTris, objTris, workerMain, meshes, parseMesh, exportMeshes, importMeshes, meshCheck: a => meshCheck(a).report, meshRepair, printLayout, autoOrient, TYPES, sanitize, sanitizeModel, evaluate, featurePolys, stats, stl, obj, zip, crc32, fusionScript, manifest, slug, rotMat, tris };
+  return { meshData, statsTris, stlTris, objTris, workerMain, meshes, parseMesh, exportMeshes, importMeshes, shells, meshCheck: a => meshCheck(a).report, meshRepair, printLayout, autoOrient, TYPES, sanitize, sanitizeModel, evaluate, featurePolys, stats, stl, obj, zip, crc32, fusionScript, manifest, slug, rotMat, tris };
 })();
 if (typeof module !== 'undefined') module.exports = Core;
 
@@ -2909,11 +2935,13 @@ function rebuild() {
     catch (e) { onResult({ id, error: e.message }); }
   }, 0);
 }
+let lastFloat = '';
 function onResult(r) {
   inflight = false; clearTimeout(slowT);
   if (queued) { rebuild(); }
   if (r.error) toast('Could not rebuild: ' + r.error);
-  else { bodies = r.bodies; if (r.layout) layout = r.layout; { const live = new Set(bodies.map(b => b.id)); for (const k of [...xray]) if (!live.has(k)) xray.delete(k); } if (printSel) { const live = new Set(bodies.map(b => b.id)); for (const k of [...printSel]) if (!live.has(k)) printSel.delete(k); } if (mode === 'choose') $('modeHint').textContent = chooseHint(); }
+  else { { const fl = r.bodies.filter(b => b.pieces > 1).map(b => `${b.name} is in ${b.pieces} separate pieces`).join(' · '); if (fl && fl !== lastFloat) toast('Check: ' + fl + '. Floating bits will print as loose blobs.'); lastFloat = fl; }
+    bodies = r.bodies; if (r.layout) layout = r.layout; { const live = new Set(bodies.map(b => b.id)); for (const k of [...xray]) if (!live.has(k)) xray.delete(k); } if (printSel) { const live = new Set(bodies.map(b => b.id)); for (const k of [...printSel]) if (!live.has(k)) printSel.delete(k); } if (mode === 'choose') $('modeHint').textContent = chooseHint(); }
   if (!inflight) { $('busy').style.display = 'none'; $('busy').textContent = 'Rebuilding…'; }
   draw(); stat(); drawMarks(); renderBrowser(); if (drawingOn) renderDrawing(); if (xf && mode === 'xform') { if (bodies.some(b => b.id === xf.pid)) buildGizmo(); else xfSet(null); }
   if (!rebuild.once && hasGL && bodies.length) { rebuild.once = 1; fit(new THREE.Vector3(1, -1.2, 0.9)); }
@@ -2995,7 +3023,13 @@ function renderProps() {
   el.innerHTML = `<div class="phead"><svg width="26" height="26" viewBox="0 0 24 24"><use href="#i-${f.type}"/></svg><div><b>${esc(f.name)}</b><small>${esc(T[f.type].label)} · ${f.op === 'cut' ? 'cut' : f.op === 'new' ? 'starts a new part' : f.op === 'split' ? 'split' : 'adds material'}${part ? ' · part “' + esc(part.name) + '”' : ''}</small></div></div>` + rowFn(f, i, true);
 }
 $('propsBody').addEventListener('click', e => { const b = e.target.closest('[data-nudge]'); if (b) { const d = [0, 0, 0]; d[+b.dataset.nudge] = 1; nudgeSel(d); } });
+// which part each feature ended up in, as worked out by the geometry engine (adds join the part they touch)
+function ownersMap() { const m = {}; for (const b of bodies || []) for (const id of b.feats || []) m[id] = b.id; return m; }
 function groupIds(key) {
+  const own = ownersMap();
+  if (Object.keys(own).length && model.features.every(f => f.hidden || f.id in own || f.op === 'cut')) {
+    const ids = model.features.filter(f => own[f.id] === key).map(f => f.id); if (ids.length) return ids;
+  }
   const ids = []; let on = key === '_pre', parts = 0;
   for (const f of model.features) {
     const starts = f.type === 'split' || (f.op !== 'cut' && (f.op === 'new' || !parts));
@@ -3098,7 +3132,7 @@ $('dlPrint').onclick = async () => { if (printSel && !printSel.size) return toas
 $('dlFusion').onclick = async () => {
   await ensureLayout();
   const b = fileBase(), files = [
-    { name: `${b}/fusion_script/fusion_script.py`, data: Core.fusionScript(model) },
+    { name: `${b}/fusion_script/fusion_script.py`, data: Core.fusionScript(model, ownersMap()) },
     { name: `${b}/fusion_script/fusion_script.manifest`, data: Core.manifest(model.name) },
     { name: `${b}/${b}.stl`, data: Core.stlTris(bodies, model.name) },
     { name: `${b}/${b}.obj`, data: Core.objTris(bodies, model.name) },
@@ -3109,7 +3143,7 @@ $('dlFusion').onclick = async () => {
   for (const f of printFiles()) files.push({ ...f, name: `${b}/${f.name}` });
   save(b + '_fusion360.zip', Core.zip(files));
 };
-$('cpScript').onclick = async () => { try { await navigator.clipboard.writeText(Core.fusionScript(model)); toast('Fusion script copied'); } catch (e) { toast('Copy was blocked here'); } };
+$('cpScript').onclick = async () => { try { await navigator.clipboard.writeText(Core.fusionScript(model, ownersMap())); toast('Fusion script copied'); } catch (e) { toast('Copy was blocked here'); } };
 const projectJSON = () => JSON.stringify({ ...model, meshes: Core.exportMeshes(model) });
 async function saveProject() { const ok = await save(fileBase() + '.partsmith.json', projectJSON()); if (ok) { cur.saved = true; cur.dirty = false; persist(); renderTabs(); } }
 $('saveJson').onclick = saveProject;
@@ -3538,7 +3572,7 @@ const WS = { DESIGN: () => { curTab = 'SOLID'; closeDrawing(); if (printMode) $(
 $('wsBtn').onclick = () => { const r = $('wsBtn').getBoundingClientRect(); openCtx(r.left, r.bottom + 2, [{ head: 'Workspace' }, ...Object.keys(WS).map(w => ({ l: w, fn: () => { WS[w](); $('wsBtn').firstChild.textContent = w[0] + w.slice(1).toLowerCase() + ' '; renderToolbar(); } }))]); };
 function splitSelected() { const g = selIds()[0] ? partOfFeature(selIds()[0]) : null; showTab('expPane'); if (g) setTimeout(() => { const b = document.querySelector(`[data-psplit="${CSS.escape(g)}"]`); b && b.click(); }, 450); }
 function ownSelected() { const g = selIds()[0] ? partOfFeature(selIds()[0]) : (bodies[0] && bodies[0].id); if (!g) return toast('No part to open'); const sub = partProject(g); if (sub) newProject(sub); }
-function partOfFeature(id) { let cur_ = null, parts = 0; for (const f of model.features) { const starts = f.type === 'split' || (f.op !== 'cut' && (f.op === 'new' || !parts)); if (starts) { parts++; cur_ = f.id; } if (f.id === id) return cur_; } return null; }
+function partOfFeature(id) { const own = ownersMap(); if (own[id]) return own[id]; let cur_ = null, parts = 0; for (const f of model.features) { const starts = f.type === 'split' || (f.op !== 'cut' && (f.op === 'new' || !parts)); if (starts) { parts++; cur_ = f.id; } if (f.id === id) return cur_; } return null; }
 $('saveBtn').onclick = () => cloudSave(); $('dataBtn').onclick = () => cloudOpen();
 
 // browser tree (top-left of the viewport)
@@ -4061,6 +4095,8 @@ Design rules: realistic sizes; walls at least 1.6 mm for FDM printing; avoid uns
 
 Imported meshes: each mesh feature's health is listed below the model (open edges, flipped or degenerate triangles). Bad meshes make booleans and Fusion conversion fail, so repair them before cutting into them when the user asks, or when they ask to combine/cut/convert a broken mesh. Repair is an action (below); its "fusion" option also adds Fusion 360's own Mesh > Repair step to the exported script: "stitch" (stitch and remove, default), "holes" (close holes), "wrap" (shrink-wrap, for very broken scans), "rebuild" (remesh), or "none".
 
+PART OWNERSHIP: an "add" feature joins the part whose bounds it touches (after a split there are several parts). To be explicit, set "into":"<part id>" on the add feature (part id = id of the feature that starts the part, or of the split feature for the split-off half). Every added piece must overlap the part it belongs to by at least 0.5 mm, or it prints as a loose floating piece. For snap-fit pins/hooks: neck at least 1.2 mm thick per prong (3 nozzle widths), slot no wider than 1/3 of the pin diameter, barb overlapping the neck, and leave 0.2-0.3 mm clearance in the mating hole.
+
 APP CONTROL: you can operate the app with an optional "actions" array, run in order AFTER any model changes. Use them whenever the user asks you to do something in the app (view, select, repair, move, export, draw, measure…). Part ids are the id of the feature that starts the part.
 - {"do":"repair","id":"f3","fusion":"stitch|holes|wrap|rebuild|none"} (omit id = every mesh)
 - {"do":"view","v":"iso|top|front|right|fit"} · {"do":"shading","v":"solid|wire|xray"} · {"do":"section","on":true}
@@ -4323,7 +4359,7 @@ async function send() {
   }
   paint();
   const history = chatOf(cur).slice(-8).map(m => `${m.role === 'u' ? 'User' : 'Assistant'}: ${m.text}`).join('\n');
-  const input = `${SYS}\n\nConversation so far:\n${history || '(none)'}\n\nCurrent model (JSON):\n${JSON.stringify({ name: model.name, features: model.features })}\n\nUser markup (pins #n and rulers Rn placed on the model; coordinates are world mm):\n${markupText()}\n\nParts ACTUALLY BUILT right now (ground truth after all booleans; a part you added that is missing here was cut away or is empty):\n${partsText()}\nOverall size: ${Core.statsTris(bodies).size.map(mm).join(' x ')} mm, ${model.features.length} features.\n${model.features.filter(f => f.type === 'mesh').map(f => `Mesh ${f.id} "${f.name}": ${healthLine(meshReport(f))}${f.p.fix ? `; Fusion repair: ${f.p.fix}` : ''}`).join('\n') || 'No imported meshes.'}\n\nUser request${useImg ? ' (an image is attached: treat it as a sketch, photo or reference for the part)' : ''}: ${text || 'Model the part shown in the image.'}`;
+  const input = `${SYS}\n\nConversation so far:\n${history || '(none)'}\n\nCurrent model (JSON):\n${JSON.stringify({ name: model.name, features: model.features })}\n\nUser markup (pins #n and rulers Rn placed on the model; coordinates are world mm):\n${markupText()}\n\nParts ACTUALLY BUILT right now (ground truth after all booleans; a part you added that is missing here was cut away or is empty):\n${partsText()}\nOverall size: ${Core.statsTris(bodies).size.map(mm).join(' x ')} mm, ${model.features.length} features.\n${bodies.filter(b => b.pieces > 1).map(b => `WARNING part "${b.name}" (${b.id}) is ${b.pieces} separate pieces: something is floating or not joined. Fix it (move the piece so it overlaps, or set "into" on the add feature) before calling it done.\n`).join('')}${model.features.filter(f => f.type === 'mesh').map(f => `Mesh ${f.id} "${f.name}": ${healthLine(meshReport(f))}${f.p.fix ? `; Fusion repair: ${f.p.fix}` : ''}`).join('\n') || 'No imported meshes.'}\n\nUser request${useImg ? ' (an image is attached: treat it as a sketch, photo or reference for the part)' : ''}: ${text || 'Model the part shown in the image.'}`;
   try {
     const res = await sample(input, {
       modelTier: send.quick ? 'default' : 'complex', signal: ctrl.signal, cache: false, images: useImg ? [useImg] : undefined,

@@ -1054,11 +1054,13 @@ function rebuild() {
     catch (e) { onResult({ id, error: e.message }); }
   }, 0);
 }
+let lastFloat = '';
 function onResult(r) {
   inflight = false; clearTimeout(slowT);
   if (queued) { rebuild(); }
   if (r.error) toast('Could not rebuild: ' + r.error);
-  else { bodies = r.bodies; if (r.layout) layout = r.layout; { const live = new Set(bodies.map(b => b.id)); for (const k of [...xray]) if (!live.has(k)) xray.delete(k); } if (printSel) { const live = new Set(bodies.map(b => b.id)); for (const k of [...printSel]) if (!live.has(k)) printSel.delete(k); } if (mode === 'choose') $('modeHint').textContent = chooseHint(); }
+  else { { const fl = r.bodies.filter(b => b.pieces > 1).map(b => `${b.name} is in ${b.pieces} separate pieces`).join(' · '); if (fl && fl !== lastFloat) toast('Check: ' + fl + '. Floating bits will print as loose blobs.'); lastFloat = fl; }
+    bodies = r.bodies; if (r.layout) layout = r.layout; { const live = new Set(bodies.map(b => b.id)); for (const k of [...xray]) if (!live.has(k)) xray.delete(k); } if (printSel) { const live = new Set(bodies.map(b => b.id)); for (const k of [...printSel]) if (!live.has(k)) printSel.delete(k); } if (mode === 'choose') $('modeHint').textContent = chooseHint(); }
   if (!inflight) { $('busy').style.display = 'none'; $('busy').textContent = 'Rebuilding…'; }
   draw(); stat(); drawMarks(); renderBrowser(); if (drawingOn) renderDrawing(); if (xf && mode === 'xform') { if (bodies.some(b => b.id === xf.pid)) buildGizmo(); else xfSet(null); }
   if (!rebuild.once && hasGL && bodies.length) { rebuild.once = 1; fit(new THREE.Vector3(1, -1.2, 0.9)); }
@@ -1140,7 +1142,13 @@ function renderProps() {
   el.innerHTML = `<div class="phead"><svg width="26" height="26" viewBox="0 0 24 24"><use href="#i-${f.type}"/></svg><div><b>${esc(f.name)}</b><small>${esc(T[f.type].label)} · ${f.op === 'cut' ? 'cut' : f.op === 'new' ? 'starts a new part' : f.op === 'split' ? 'split' : 'adds material'}${part ? ' · part “' + esc(part.name) + '”' : ''}</small></div></div>` + rowFn(f, i, true);
 }
 $('propsBody').addEventListener('click', e => { const b = e.target.closest('[data-nudge]'); if (b) { const d = [0, 0, 0]; d[+b.dataset.nudge] = 1; nudgeSel(d); } });
+// which part each feature ended up in, as worked out by the geometry engine (adds join the part they touch)
+function ownersMap() { const m = {}; for (const b of bodies || []) for (const id of b.feats || []) m[id] = b.id; return m; }
 function groupIds(key) {
+  const own = ownersMap();
+  if (Object.keys(own).length && model.features.every(f => f.hidden || f.id in own || f.op === 'cut')) {
+    const ids = model.features.filter(f => own[f.id] === key).map(f => f.id); if (ids.length) return ids;
+  }
   const ids = []; let on = key === '_pre', parts = 0;
   for (const f of model.features) {
     const starts = f.type === 'split' || (f.op !== 'cut' && (f.op === 'new' || !parts));
@@ -1243,7 +1251,7 @@ $('dlPrint').onclick = async () => { if (printSel && !printSel.size) return toas
 $('dlFusion').onclick = async () => {
   await ensureLayout();
   const b = fileBase(), files = [
-    { name: `${b}/fusion_script/fusion_script.py`, data: Core.fusionScript(model) },
+    { name: `${b}/fusion_script/fusion_script.py`, data: Core.fusionScript(model, ownersMap()) },
     { name: `${b}/fusion_script/fusion_script.manifest`, data: Core.manifest(model.name) },
     { name: `${b}/${b}.stl`, data: Core.stlTris(bodies, model.name) },
     { name: `${b}/${b}.obj`, data: Core.objTris(bodies, model.name) },
@@ -1254,7 +1262,7 @@ $('dlFusion').onclick = async () => {
   for (const f of printFiles()) files.push({ ...f, name: `${b}/${f.name}` });
   save(b + '_fusion360.zip', Core.zip(files));
 };
-$('cpScript').onclick = async () => { try { await navigator.clipboard.writeText(Core.fusionScript(model)); toast('Fusion script copied'); } catch (e) { toast('Copy was blocked here'); } };
+$('cpScript').onclick = async () => { try { await navigator.clipboard.writeText(Core.fusionScript(model, ownersMap())); toast('Fusion script copied'); } catch (e) { toast('Copy was blocked here'); } };
 const projectJSON = () => JSON.stringify({ ...model, meshes: Core.exportMeshes(model) });
 async function saveProject() { const ok = await save(fileBase() + '.partsmith.json', projectJSON()); if (ok) { cur.saved = true; cur.dirty = false; persist(); renderTabs(); } }
 $('saveJson').onclick = saveProject;
@@ -1683,7 +1691,7 @@ const WS = { DESIGN: () => { curTab = 'SOLID'; closeDrawing(); if (printMode) $(
 $('wsBtn').onclick = () => { const r = $('wsBtn').getBoundingClientRect(); openCtx(r.left, r.bottom + 2, [{ head: 'Workspace' }, ...Object.keys(WS).map(w => ({ l: w, fn: () => { WS[w](); $('wsBtn').firstChild.textContent = w[0] + w.slice(1).toLowerCase() + ' '; renderToolbar(); } }))]); };
 function splitSelected() { const g = selIds()[0] ? partOfFeature(selIds()[0]) : null; showTab('expPane'); if (g) setTimeout(() => { const b = document.querySelector(`[data-psplit="${CSS.escape(g)}"]`); b && b.click(); }, 450); }
 function ownSelected() { const g = selIds()[0] ? partOfFeature(selIds()[0]) : (bodies[0] && bodies[0].id); if (!g) return toast('No part to open'); const sub = partProject(g); if (sub) newProject(sub); }
-function partOfFeature(id) { let cur_ = null, parts = 0; for (const f of model.features) { const starts = f.type === 'split' || (f.op !== 'cut' && (f.op === 'new' || !parts)); if (starts) { parts++; cur_ = f.id; } if (f.id === id) return cur_; } return null; }
+function partOfFeature(id) { const own = ownersMap(); if (own[id]) return own[id]; let cur_ = null, parts = 0; for (const f of model.features) { const starts = f.type === 'split' || (f.op !== 'cut' && (f.op === 'new' || !parts)); if (starts) { parts++; cur_ = f.id; } if (f.id === id) return cur_; } return null; }
 $('saveBtn').onclick = () => cloudSave(); $('dataBtn').onclick = () => cloudOpen();
 
 // browser tree (top-left of the viewport)
@@ -2206,6 +2214,8 @@ Design rules: realistic sizes; walls at least 1.6 mm for FDM printing; avoid uns
 
 Imported meshes: each mesh feature's health is listed below the model (open edges, flipped or degenerate triangles). Bad meshes make booleans and Fusion conversion fail, so repair them before cutting into them when the user asks, or when they ask to combine/cut/convert a broken mesh. Repair is an action (below); its "fusion" option also adds Fusion 360's own Mesh > Repair step to the exported script: "stitch" (stitch and remove, default), "holes" (close holes), "wrap" (shrink-wrap, for very broken scans), "rebuild" (remesh), or "none".
 
+PART OWNERSHIP: an "add" feature joins the part whose bounds it touches (after a split there are several parts). To be explicit, set "into":"<part id>" on the add feature (part id = id of the feature that starts the part, or of the split feature for the split-off half). Every added piece must overlap the part it belongs to by at least 0.5 mm, or it prints as a loose floating piece. For snap-fit pins/hooks: neck at least 1.2 mm thick per prong (3 nozzle widths), slot no wider than 1/3 of the pin diameter, barb overlapping the neck, and leave 0.2-0.3 mm clearance in the mating hole.
+
 APP CONTROL: you can operate the app with an optional "actions" array, run in order AFTER any model changes. Use them whenever the user asks you to do something in the app (view, select, repair, move, export, draw, measure…). Part ids are the id of the feature that starts the part.
 - {"do":"repair","id":"f3","fusion":"stitch|holes|wrap|rebuild|none"} (omit id = every mesh)
 - {"do":"view","v":"iso|top|front|right|fit"} · {"do":"shading","v":"solid|wire|xray"} · {"do":"section","on":true}
@@ -2468,7 +2478,7 @@ async function send() {
   }
   paint();
   const history = chatOf(cur).slice(-8).map(m => `${m.role === 'u' ? 'User' : 'Assistant'}: ${m.text}`).join('\n');
-  const input = `${SYS}\n\nConversation so far:\n${history || '(none)'}\n\nCurrent model (JSON):\n${JSON.stringify({ name: model.name, features: model.features })}\n\nUser markup (pins #n and rulers Rn placed on the model; coordinates are world mm):\n${markupText()}\n\nParts ACTUALLY BUILT right now (ground truth after all booleans; a part you added that is missing here was cut away or is empty):\n${partsText()}\nOverall size: ${Core.statsTris(bodies).size.map(mm).join(' x ')} mm, ${model.features.length} features.\n${model.features.filter(f => f.type === 'mesh').map(f => `Mesh ${f.id} "${f.name}": ${healthLine(meshReport(f))}${f.p.fix ? `; Fusion repair: ${f.p.fix}` : ''}`).join('\n') || 'No imported meshes.'}\n\nUser request${useImg ? ' (an image is attached: treat it as a sketch, photo or reference for the part)' : ''}: ${text || 'Model the part shown in the image.'}`;
+  const input = `${SYS}\n\nConversation so far:\n${history || '(none)'}\n\nCurrent model (JSON):\n${JSON.stringify({ name: model.name, features: model.features })}\n\nUser markup (pins #n and rulers Rn placed on the model; coordinates are world mm):\n${markupText()}\n\nParts ACTUALLY BUILT right now (ground truth after all booleans; a part you added that is missing here was cut away or is empty):\n${partsText()}\nOverall size: ${Core.statsTris(bodies).size.map(mm).join(' x ')} mm, ${model.features.length} features.\n${bodies.filter(b => b.pieces > 1).map(b => `WARNING part "${b.name}" (${b.id}) is ${b.pieces} separate pieces: something is floating or not joined. Fix it (move the piece so it overlaps, or set "into" on the add feature) before calling it done.\n`).join('')}${model.features.filter(f => f.type === 'mesh').map(f => `Mesh ${f.id} "${f.name}": ${healthLine(meshReport(f))}${f.p.fix ? `; Fusion repair: ${f.p.fix}` : ''}`).join('\n') || 'No imported meshes.'}\n\nUser request${useImg ? ' (an image is attached: treat it as a sketch, photo or reference for the part)' : ''}: ${text || 'Model the part shown in the image.'}`;
   try {
     const res = await sample(input, {
       modelTier: send.quick ? 'default' : 'complex', signal: ctrl.signal, cache: false, images: useImg ? [useImg] : undefined,
