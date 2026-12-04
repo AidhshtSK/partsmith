@@ -1038,7 +1038,7 @@ function startWorker() {
   try {
     const src = document.getElementById('coreSrc').textContent + '\nCore.workerMain();';
     worker = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })));
-    worker.onmessage = e => onResult(e.data);
+    worker.onmessage = e => { if (e.data && e.data.progress) return onProgress(e.data); onResult(e.data); };
     worker.onerror = e => { e.preventDefault && e.preventDefault(); worker = null; sentMeshes.clear(); inflight = false; rebuild(); };
   } catch (e) { worker = null; }
 }
@@ -1048,7 +1048,7 @@ function rebuild() {
   if (inflight) { queued = true; return; }
   inflight = true; queued = false;
   const id = ++reqId, lay = wantLayout() ? { gap: +$('optGap').value || 0, bed: +$('optBed').value || 220, orient: $('optOrient').checked, sel: printSel ? [...printSel] : null } : null;
-  clearTimeout(slowT); slowT = setTimeout(() => { $('busy').textContent = 'Still rebuilding… you can keep working'; }, 2500);
+  buildStart = Date.now(); lastProg = null; clearTimeout(slowT); slowT = setTimeout(() => { if (!lastProg) $('busy').textContent = 'Rebuilding… you can keep working'; }, 2500);
   if (worker) {
     const ms = {};
     for (const f of model.features) if (f.type === 'mesh' && !sentMeshes.has(f.p.ref) && Core.meshes.has(f.p.ref)) { ms[f.p.ref] = Core.meshes.get(f.p.ref).slice(); sentMeshes.add(f.p.ref); }
@@ -1058,6 +1058,19 @@ function rebuild() {
     catch (e) { onResult({ id, error: e.message }); }
   }, 0);
 }
+// live rebuild progress: which feature is being built, and a way out if one takes too long
+let buildStart = 0, lastProg = null;
+function onProgress(d) {
+  if (d.id !== reqId) return; lastProg = d.progress; const p = d.progress, s = Math.round((Date.now() - buildStart) / 1000);
+  $('busy').innerHTML = `Rebuilding ${p.i + 1}/${p.n} · ${esc(p.name)}${s >= 3 ? ` · ${s} s` : ''}${s >= 12 ? ' <button id="busyStop">Stop</button>' : ''}`;
+}
+function stopRebuild() {
+  if (!worker) return; worker.terminate(); worker = null; sentMeshes.clear(); inflight = false; queued = false; clearTimeout(slowT);
+  $('busy').style.display = 'none'; $('busy').textContent = 'Rebuilding…';
+  const p = lastProg; toast(p ? `Stopped while building “${p.name}” (feature ${p.i + 1} of ${p.n}). Hide it or simplify it, then edit anything to rebuild.` : 'Rebuild stopped');
+  startWorker(); if (rebuild.waiters) { const w = rebuild.waiters; rebuild.waiters = null; w.forEach(f => f()); }
+}
+document.addEventListener('click', e => { if (e.target && e.target.id === 'busyStop') { e.stopPropagation(); stopRebuild(); } }, true);
 let lastFloat = '';
 function onResult(r) {
   inflight = false; clearTimeout(slowT);
@@ -2248,9 +2261,9 @@ APP CONTROL: you can operate the app with an optional "actions" array, run in or
 - {"do":"tool","v":"select|move|measure|pin|box_select|choose|xray"} · {"do":"tab","v":"assistant|browser|properties|markup|export"} · {"do":"undo"}
 Prefer move_part/rotate_part over editing every feature's pos when the user wants a whole part moved or turned. Actions can be sent alone: {"reply":"...","actions":[...]}.
 
-Respond with ONLY one JSON object, no markdown fences, written as plain JSON (never escape the quotes of keys, never put JSON inside a string). Put "reply" FIRST.
+Respond with ONLY one JSON object, no markdown fences, written as plain JSON (never escape the quotes of keys, never put JSON inside a string). Start with "think": 2-5 very short notes on what you are checking or deciding, each under 9 words, written in order as you work (e.g. "Pins f12-f17 are cylinders on Arm", "Swap to hex prisms, keep positions", "Sockets need 0.25 mm clearance"). The user sees them live. Then "reply".
 For edits to an existing model, send only the changes (preferred, much shorter):
-{"reply":"one short sentence","checks":["optional, max 2 items, each under 8 words"],"changes":{"add":[ ...new features... ],"update":[{"id":"f3","p":{"d":6},"pos":[0,0,5]}],"delete":["f7"],"after":"f12"},"name":"optional new model name"}
+{"think":["short note","short note"],"reply":"one short sentence","checks":["optional, max 2 items, each under 8 words"],"changes":{"add":[ ...new features... ],"update":[{"id":"f3","p":{"d":6},"pos":[0,0,5]}],"delete":["f7"],"after":"f12"},"name":"optional new model name"}
 - "update" entries give the id plus only the fields that change (p merges key by key).
 - "add" features are appended at the end, or right after the feature id in "after" if given.
 - To reshape existing features (e.g. cylinder pins to hexagonal ones), "update" them in place (change type and p, keep id, pos, into) instead of deleting and re-adding. Never resend features that do not change. Write "update"/"delete" before "add". Keep output compact: no spaces or line breaks inside the JSON.
@@ -2562,6 +2575,7 @@ async function send() {
   const tmo = setInterval(() => { const now = Date.now(); if (now - tStart > 480000 || now - lastAct > (gotText ? 75000 : 150000)) { timedOut = true; myCtrl.abort(); } }, 2000);
   const bubble = addMsg('a', 'Designing…');
   const replyEl = document.createElement('span'); replyEl.textContent = 'Designing…'; bubble.textContent = ''; bubble.appendChild(replyEl);
+  const think = document.createElement('div'); think.className = 'think'; bubble.insertBefore(think, replyEl); let thinkN = 0;
   const prog = document.createElement('div'); prog.className = 'prog'; prog.innerHTML = '<div class="pbar"><i></i></div><span class="meta"></span>'; bubble.appendChild(prog);
   const t0 = Date.now(), est = Math.max(6, model.features.length);
   let lastLen = 0;
@@ -2587,9 +2601,13 @@ async function send() {
   try {
     const res = await sample(input, {
       modelTier: send.quick ? 'default' : 'complex', signal: ctrl.signal, cache: false, images: useImg ? [useImg] : undefined,
-      onText: ({ text: t }) => { if ((t || '').length !== (prog._txt || '').length) { lastAct = Date.now(); gotText = true; } prog._txt = t || ''; const m = /"reply"\s*:\s*"((?:[^"\\]|\\.)*)/.exec(t || ''); if (m) { try { replyEl.textContent = JSON.parse('"' + m[1].replace(/\\+$/, '') + '"'); } catch (e) {} } paint(); },
+      onText: ({ text: t }) => { { // live "think" notes
+          const m = /"think"\s*:\s*\[([\s\S]*?)(\]|$)/.exec(t || ''); if (m) { const items = []; const re = /"((?:[^"\\]|\\.)*)("?)/g; let q; while ((q = re.exec(m[1]))) { let s = q[1]; try { s = JSON.parse('"' + s.replace(/\\+$/, '') + '"'); } catch (e) {} if (s.trim()) items.push(s); }
+            if (items.length) { think.innerHTML = items.slice(-6).map((s, k, arr) => `<div class="${k === arr.length - 1 && !m[2] ? 'live' : ''}">${esc(s)}</div>`).join(''); thinkN = items.length; if (replyEl.textContent === 'Designing…') replyEl.textContent = ''; } } }
+        if ((t || '').length !== (prog._txt || '').length) { lastAct = Date.now(); gotText = true; } prog._txt = t || ''; const m = /"reply"\s*:\s*"((?:[^"\\]|\\.)*)/.exec(t || ''); if (m) { try { replyEl.textContent = JSON.parse('"' + m[1].replace(/\\+$/, '') + '"'); } catch (e) {} } paint(); },
     });
     clearInterval(tick); prog.remove();
+    if (thinkN) { const secs = Math.round((Date.now() - t0) / 1000); think.classList.add('done'); const tg = document.createElement('div'); tg.className = 'thinkt'; tg.textContent = `Thought for ${secs} s · show`; tg.onclick = () => { const o = think.classList.toggle('done'); tg.textContent = `Thought for ${secs} s · ${o ? 'show' : 'hide'}`; }; bubble.insertBefore(tg, think); } else think.remove();
     const raw = res.text || '', out = parseJSON(raw), meta = txt => { const m = document.createElement('span'); m.className = 'meta'; m.textContent = txt; bubble.appendChild(m); };
     if (!out) {
       replyEl.textContent = replyOnly(raw) || (raw.trim().startsWith('{') ? 'I could not finish that change.' : raw.slice(0, 1200) || 'No answer came back.');

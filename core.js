@@ -97,15 +97,57 @@ const Core = (() => {
   };
   const overlap = (A, B) => { const a = bbox(A), b = bbox(B); for (let i = 0; i < 3; i++) if (a.mx[i] < b.mn[i] - EPS || b.mx[i] < a.mn[i] - EPS) return false; return true; };
   const cl = ps => ps.map(p => p.clone());
+  // Point-in-solid by ray parity (3 rays, majority), for checking the local booleans below
+  function inside(polys, q) {
+    const dirs = [[0.5773, 0.5774, 0.5772], [-0.6123, 0.3511, 0.7085], [0.2311, -0.8913, 0.3901]];
+    let votes = 0;
+    for (const d of dirs) {
+      let hits = 0;
+      for (const p of polys) { const v = p.v, a = v[0].p;
+        for (let j = 1; j < v.length - 1; j++) { const b = v[j].p, c = v[j + 1].p;
+          const e1 = sub(b, a), e2 = sub(c, a), h = cross(d, e2), det = dot(e1, h); if (Math.abs(det) < 1e-12) continue;
+          const f = 1 / det, s = sub(q, a), u = f * dot(s, h); if (u < 0 || u > 1) continue;
+          const qq = cross(s, e1), w = f * dot(d, qq); if (w < 0 || u + w > 1) continue;
+          if (f * dot(e2, qq) > 1e-9) hits++; } }
+      if (hits % 2) votes++;
+    }
+    return votes >= 2;
+  }
+  // Big bodies (imported meshes, long feature lists): only the polygons near the tool take part in the boolean.
+  // The far polygons can't change. The tool's surviving pieces are checked against the whole body; if any looks
+  // wrong (open meshes, coplanar edge cases) the full boolean runs instead, so results never get worse.
+  function localBool(A, B, isUnion) {
+    if (A.length < 800 || localBool.off) return null;
+    const tb = bbox(B), pad = 1e-3, near = [], far = [];
+    for (const p of A) { let lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity]; for (const v of p.v) for (let i = 0; i < 3; i++) { if (v.p[i] < lo[i]) lo[i] = v.p[i]; if (v.p[i] > hi[i]) hi[i] = v.p[i]; }
+      let hit = true; for (let i = 0; i < 3; i++) if (hi[i] < tb.mn[i] - pad || lo[i] > tb.mx[i] + pad) { hit = false; break; }
+      (hit ? near : far).push(p); }
+    if (!near.length || near.length > A.length * 0.5) return null;
+    const a = new Node(cl(near)), b = new Node(cl(B));
+    if (isUnion) { a.clipTo(b); b.clipTo(a); b.invert(); b.clipTo(a); b.invert(); }
+    else { a.invert(); a.clipTo(b); b.clipTo(a); b.invert(); b.clipTo(a); b.invert(); }
+    const kept = b.all();
+    for (const p of kept) {
+      const ctr = [0, 1, 2].map(i => p.v.reduce((s, v) => s + v.p[i], 0) / p.v.length);
+      // pieces lying on one of the body's faces are decided by the coplanar rules, which the local BSP has
+      if (near.some(q => Math.abs(Math.abs(dot(q.plane.n, p.plane.n)) - 1) < 1e-6 && Math.abs(dot(q.plane.n, ctr) - q.plane.w) < 1e-5)) continue;
+      const nudge = ctr.map((x, i) => x - p.plane.n[i] * 1e-4); // just inside the tool's piece, away from shared edges
+      if (inside(A, nudge) !== !isUnion) return null;
+    }
+    if (isUnion) { a.build(kept); return cl(far).concat(a.all()); }
+    a.build(kept); a.invert(); return cl(far).concat(a.all());
+  }
   function union(A, B) {
     if (!A.length) return cl(B); if (!B.length) return cl(A);
     if (!overlap(A, B)) return cl(A).concat(cl(B));
+    { const r = localBool(A, B, true); if (r) return r; }
     const a = new Node(cl(A)), b = new Node(cl(B));
     a.clipTo(b); b.clipTo(a); b.invert(); b.clipTo(a); b.invert(); a.build(b.all());
     return a.all();
   }
   function subtract(A, B) {
     if (!A.length || !B.length || !overlap(A, B)) return A;
+    { const r = localBool(A, B, false); if (r) return r; }
     const a = new Node(cl(A)), b = new Node(cl(B));
     a.invert(); a.clipTo(b); b.clipTo(a); b.invert(); b.clipTo(a); b.invert(); a.build(b.all()); a.invert();
     return a.all();
@@ -391,7 +433,7 @@ const Core = (() => {
     });
     return best;
   }
-  function evaluate(model) {
+  function evaluate(model, onStep) {
     const feats = model.rollback !== undefined ? model.features.slice(0, model.rollback) : model.features; // timeline roll-back
     let bodies = [], start = 0;
     for (let i = 0; i < feats.length; i++) {
@@ -401,7 +443,7 @@ const Core = (() => {
     evalCache.length = start;
     let i = start;
     while (i < feats.length) {
-      const f = feats[i];
+      const f = feats[i]; if (onStep) onStep(i, feats.length, f.name);
       if (f.type === 'split') { // cut one part into two along a plane: the low side keeps the part, the high side becomes a new part
         let k = bodies.findIndex(b => b.id === f.p.target); if (k < 0) k = bodies.length - 1;
         if (!f.hidden && k >= 0 && bodies[k].polys.length) {
@@ -446,11 +488,32 @@ const Core = (() => {
 
   /* ---------- Measurement + exporters ---------- */
   // number of separate solid pieces in a part (polygons connected through shared corners/edges)
-  function shells(polys) {
-    const par = new Map(), find = x => { while (par.get(x) !== x) { par.set(x, par.get(par.get(x))); x = par.get(x); } return x; };
-    const key = v => Math.round(v.p[0] * 200) + ',' + Math.round(v.p[1] * 200) + ',' + Math.round(v.p[2] * 200);
-    for (const p of polys) { const ks = p.v.map(key); for (const k of ks) if (!par.has(k)) par.set(k, k); for (let i = 1; i < ks.length; i++) { const a = find(ks[0]), b = find(ks[i]); if (a !== b) par.set(a, b); } }
-    const roots = new Set(); for (const k of par.keys()) roots.add(find(k)); return roots.size;
+  const shellCache = new WeakMap();
+  function shells(polys) { if (shellCache.has(polys)) return shellCache.get(polys); const r = shells_(polys); shellCache.set(polys, r); return r; }
+  function shells_(polys) {
+    // separate solid pieces: polygons are connected when they share a corner OR a corner of one lies on an edge
+    // of the other (booleans leave T-junctions, so shared corners alone would report false "loose pieces")
+    const n = polys.length; if (!n) return 0;
+    const par = new Int32Array(n).map((_, i) => i), find = x => { while (par[x] !== x) { par[x] = par[par[x]]; x = par[x]; } return x; }, uni = (a, b) => { a = find(a); b = find(b); if (a !== b) par[a] = b; };
+    let mn = [Infinity, Infinity, Infinity], mx = [-Infinity, -Infinity, -Infinity];
+    for (const p of polys) for (const v of p.v) for (let k = 0; k < 3; k++) { mn[k] = Math.min(mn[k], v.p[k]); mx[k] = Math.max(mx[k], v.p[k]); }
+    const diag = Math.hypot(mx[0] - mn[0], mx[1] - mn[1], mx[2] - mn[2]) || 1, tol = Math.max(1e-5, diag * 1e-6), cs = Math.max(diag / 64, tol * 10);
+    const cell = (x, y, z) => Math.floor((x - mn[0]) / cs) + ',' + Math.floor((y - mn[1]) / cs) + ',' + Math.floor((z - mn[2]) / cs);
+    const vkey = new Map(), grid = new Map();
+    polys.forEach((p, i) => {
+      for (const v of p.v) { const k = Math.round(v.p[0] / tol) + ',' + Math.round(v.p[1] / tol) + ',' + Math.round(v.p[2] / tol); const o = vkey.get(k); if (o === undefined) vkey.set(k, i); else uni(o, i); }
+      for (let j = 0; j < p.v.length; j++) {
+        const a = p.v[j].p, b = p.v[(j + 1) % p.v.length].p;
+        const lo = [0, 1, 2].map(k => Math.floor((Math.min(a[k], b[k]) - tol - mn[k]) / cs)), hi = [0, 1, 2].map(k => Math.floor((Math.max(a[k], b[k]) + tol - mn[k]) / cs));
+        if ((hi[0] - lo[0] + 1) * (hi[1] - lo[1] + 1) * (hi[2] - lo[2] + 1) > 4096) continue;
+        for (let x = lo[0]; x <= hi[0]; x++) for (let y = lo[1]; y <= hi[1]; y++) for (let z = lo[2]; z <= hi[2]; z++) { const k = x + ',' + y + ',' + z; (grid.get(k) || grid.set(k, []).get(k)).push([i, a, b]); }
+      }
+    });
+    polys.forEach((p, i) => { for (const v of p.v) { const q = v.p, es = grid.get(cell(q[0], q[1], q[2])); if (!es) continue;
+      for (const [j, a, b] of es) { if (find(j) === find(i)) continue; const d = sub(b, a), L = dot(d, d) || 1, t = Math.max(0, Math.min(1, dot(sub(q, a), d) / L)); const w = [a[0] + d[0] * t - q[0], a[1] + d[1] * t - q[1], a[2] + d[2] * t - q[2]]; if (dot(w, w) < tol * tol * 4) uni(i, j); } } });
+    // count shells with positive volume; inside-out shells are hollow pockets inside a solid, not loose pieces
+    const vol = new Map(); polys.forEach((p, i) => { const r = find(i); let v = 0; for (let j = 1; j < p.v.length - 1; j++) v += dot(p.v[0].p, cross(p.v[j].p, p.v[j + 1].p)); vol.set(r, (vol.get(r) || 0) + v / 6); });
+    let k = 0; for (const v of vol.values()) if (v > tol * diag * diag * 0.01) k++; return Math.max(1, k);
   }
   function tris(polys, fn) { for (const p of polys) for (let i = 1; i < p.v.length - 1; i++) fn(p.v[0], p.v[i], p.v[i + 1], p); }
   function stats(bodies) {
@@ -565,7 +628,7 @@ const Core = (() => {
       const { id, model, meshes: ms, layout } = e.data;
       try {
         for (const k in ms) meshes.set(k, ms[k]);
-        const bodies = evaluate(model), pack = bs => bs.filter(b => b.polys.length).map(b => Object.assign(meshData(b.polys, b.name), { id: b.id, feats: b.feats || [b.id], pieces: shells(b.polys) }));
+        let lastP = 0; const bodies = evaluate(model, (i, n, name) => { const t = Date.now(); if (t - lastP > 250) { lastP = t; self.postMessage({ id, progress: { i, n, name } }); } }), pack = bs => bs.filter(b => b.polys.length).map(b => Object.assign(meshData(b.polys, b.name), { id: b.id, feats: b.feats || [b.id], pieces: shells(b.polys) }));
         const out = { id, bodies: pack(bodies), layout: layout ? pack(printLayout(layout.sel ? bodies.filter(b => layout.sel.includes(b.id)) : bodies, layout.gap, layout.bed, layout.orient)) : null };
         const tr = []; for (const b of [...out.bodies, ...(out.layout || [])]) tr.push(b.pos.buffer, b.nor.buffer, b.edges.buffer);
         self.postMessage(out, tr);
@@ -958,6 +1021,6 @@ def run(context):
     return out;
   }
 
-  return { meshData, statsTris, stlTris, objTris, workerMain, meshes, parseMesh, exportMeshes, importMeshes, shells, meshCheck: a => meshCheck(a).report, meshRepair, printLayout, autoOrient, TYPES, sanitize, sanitizeModel, evaluate, featurePolys, stats, stl, obj, zip, crc32, fusionScript, manifest, slug, rotMat, tris };
+  return { meshData, statsTris, stlTris, objTris, workerMain, meshes, parseMesh, exportMeshes, importMeshes, shells, localBool, meshCheck: a => meshCheck(a).report, meshRepair, printLayout, autoOrient, TYPES, sanitize, sanitizeModel, evaluate, featurePolys, stats, stl, obj, zip, crc32, fusionScript, manifest, slug, rotMat, tris };
 })();
 if (typeof module !== 'undefined') module.exports = Core;
