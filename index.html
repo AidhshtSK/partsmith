@@ -4141,6 +4141,8 @@ For edits to an existing model, send only the changes (preferred, much shorter):
 {"reply":"one short sentence","checks":["optional, max 2 items, each under 8 words"],"changes":{"add":[ ...new features... ],"update":[{"id":"f3","p":{"d":6},"pos":[0,0,5]}],"delete":["f7"],"after":"f12"},"name":"optional new model name"}
 - "update" entries give the id plus only the fields that change (p merges key by key).
 - "add" features are appended at the end, or right after the feature id in "after" if given.
+- To reshape existing features (e.g. cylinder pins to hexagonal ones), "update" them in place (change type and p, keep id, pos, into) instead of deleting and re-adding. Never resend features that do not change. Write "update"/"delete" before "add". Keep output compact: no spaces or line breaks inside the JSON.
+- A hexagonal pin is a prism with 6 points on a circle of radius r: [[r,0],[r/2,r*0.866],[-r/2,r*0.866],[-r,0],[-r/2,-r*0.866],[r/2,-r*0.866]] (r = across-corners/2; across-flats = r*1.732).
 For a brand-new design or a full rebuild, send {"reply":"...","features":[ ...the complete feature list... ]} instead.
 If the user only asks a question, send only {"reply":"..."} (answer in at most 3 short sentences).
 REPLY STYLE: "reply" is ONE plain sentence, at most 20 words, saying what you did (e.g. "Added a 2 mm snap-on cover with a 20 mm stick hole as a separate part."). No apologies, no greetings, no lists of every dimension; the app shows each added, changed and removed feature to the user with highlights, so do not repeat them. Put anything the user must verify in "checks" (0-2 items, each under 8 words, e.g. "Stick hole lines up with module"). Only ask a question if you truly cannot proceed.`;
@@ -4389,6 +4391,39 @@ function _unusedParse(text) {
   const a = text.indexOf('{'), b = text.lastIndexOf('}'); if (a < 0 || b <= a) return null;
   try { return JSON.parse(text.slice(a, b + 1)); } catch (e) { return null; }
 }
+// Pull the complete feature objects out of a reply that was cut off part-way (timeout / stop)
+function salvageChanges(t) {
+  const arr = key => {
+    const m = new RegExp('"' + key + '"\\s*:\\s*\\[').exec(t); if (!m) return [];
+    const out = []; let i = m.index + m[0].length;
+    while (i < t.length) {
+      while (i < t.length && /[\s,]/.test(t[i])) i++;
+      if (t[i] === ']' || i >= t.length) break;
+      if (t[i] === '"') { const s = /^"((?:[^"\\]|\\.)*)"/.exec(t.slice(i)); if (!s) break; out.push(JSON.parse(s[0])); i += s[0].length; continue; }
+      if (t[i] !== '{') break;
+      let d = 0, j = i, str = false;
+      for (; j < t.length; j++) { const c = t[j]; if (str) { if (c === '\\') j++; else if (c === '"') str = false; continue; } if (c === '"') str = true; else if (c === '{') d++; else if (c === '}' && --d === 0) break; }
+      if (d !== 0 || j >= t.length) break;
+      try { out.push(JSON.parse(t.slice(i, j + 1))); } catch (e) { break; }
+      i = j + 1;
+    }
+    return out;
+  };
+  const ch = { add: arr('add'), update: arr('update'), delete: arr('delete') }, full = arr('features');
+  return { ch, full, n: ch.add.length + ch.update.length + ch.delete.length };
+}
+function addSalvage(bubble, text, args) {
+  const s = salvageChanges(text || ''); if (!s.n) return false;
+  const b = document.createElement('button'); b.textContent = `Apply the ${s.n} finished change${s.n > 1 ? 's' : ''}`; b.style.marginTop = '6px'; b.style.display = 'block';
+  b.onclick = () => {
+    const before = JSON.parse(JSON.stringify(model.features)), r = applyChanges(s.ch);
+    commit(() => { model.features = r.feats; }); renderChanges(bubble, diffModels(before, model.features), []); b.remove();
+    const c = document.createElement('button'); c.textContent = 'Continue the rest'; c.style.marginTop = '6px'; c.style.display = 'block';
+    c.onclick = () => { if (busy) return; ta.value = `Continue my last request ("${args.text}"). These changes are already applied; do only what is left, in a short reply.`; send(); };
+    bubble.appendChild(c);
+  };
+  bubble.appendChild(b); return true;
+}
 function addRetry(bubble, args) {
   const b = document.createElement('button'); b.textContent = 'Retry with a faster model'; b.style.marginTop = '6px'; b.style.display = 'block';
   b.onclick = () => { if (busy) return; ta.value = args.text; img = args.img || null; send.quick = true; send(); };
@@ -4410,7 +4445,9 @@ async function send() {
   if (!sample) { const r = offline(text); addMsg('a', r); chatOf(cur).push({ role: 'u', text }, { role: 'a', text: String(r || '') }); persist(); return; }
   busy = true; $('send').textContent = 'Stop'; ctrl = new AbortController();
   const myCtrl = ctrl, retryArgs = { text: ta._last = text, img: useImg }; let timedOut = false;
-  const tmo = setTimeout(() => { timedOut = true; myCtrl.abort(); }, 120000);
+  // stop only when the assistant goes quiet: 2.5 min to start writing, then 75 s without new text; 8 min at most
+  let lastAct = Date.now(), gotText = false; const tStart = Date.now();
+  const tmo = setInterval(() => { const now = Date.now(); if (now - tStart > 480000 || now - lastAct > (gotText ? 75000 : 150000)) { timedOut = true; myCtrl.abort(); } }, 2000);
   const bubble = addMsg('a', 'Designing…');
   const replyEl = document.createElement('span'); replyEl.textContent = 'Designing…'; bubble.textContent = ''; bubble.appendChild(replyEl);
   const prog = document.createElement('div'); prog.className = 'prog'; prog.innerHTML = '<div class="pbar"><i></i></div><span class="meta"></span>'; bubble.appendChild(prog);
@@ -4438,7 +4475,7 @@ async function send() {
   try {
     const res = await sample(input, {
       modelTier: send.quick ? 'default' : 'complex', signal: ctrl.signal, cache: false, images: useImg ? [useImg] : undefined,
-      onText: ({ text: t }) => { prog._txt = t || ''; const m = /"reply"\s*:\s*"((?:[^"\\]|\\.)*)/.exec(t || ''); if (m) { try { replyEl.textContent = JSON.parse('"' + m[1].replace(/\\+$/, '') + '"'); } catch (e) {} } paint(); },
+      onText: ({ text: t }) => { if ((t || '').length !== (prog._txt || '').length) { lastAct = Date.now(); gotText = true; } prog._txt = t || ''; const m = /"reply"\s*:\s*"((?:[^"\\]|\\.)*)/.exec(t || ''); if (m) { try { replyEl.textContent = JSON.parse('"' + m[1].replace(/\\+$/, '') + '"'); } catch (e) {} } paint(); },
     });
     clearInterval(tick); prog.remove();
     const raw = res.text || '', out = parseJSON(raw), meta = txt => { const m = document.createElement('span'); m.className = 'meta'; m.textContent = txt; bubble.appendChild(m); };
@@ -4466,12 +4503,12 @@ async function send() {
       chatOf(cur).push({ role: 'u', text: text || '(image)' }, { role: 'a', text: String(out.reply || '') }); if (chatOf(cur).length > 60) cur.chat = cur.chat.slice(-60); persist();
     }
   } catch (e) {
-    if (timedOut) { bubble.textContent = 'That took too long (2 min) and was stopped. '; addRetry(bubble, retryArgs); }
-    else if (e && e.name === 'AbortError' || myCtrl.signal.aborted) bubble.textContent = 'Stopped.';
+    if (timedOut) { const part = prog._txt || ''; bubble.textContent = gotText ? 'The assistant stopped sending for over a minute, so I stopped it. ' : 'The assistant did not start answering within 2.5 minutes, so I stopped it. '; if (!addSalvage(bubble, part, retryArgs)) { const h = document.createElement('div'); h.className = 'note'; h.textContent = 'Tip: big edits go faster in steps, e.g. “replace the first two snap joints”.'; bubble.appendChild(h); } addRetry(bubble, retryArgs); }
+    else if (e && e.name === 'AbortError' || myCtrl.signal.aborted) { bubble.textContent = 'Stopped. '; addSalvage(bubble, prog._txt || '', retryArgs); }
     else if (e && e.code === 'not_granted') { bubble.textContent = 'The assistant was not allowed to run. You can still build with the Features tab.'; }
     else if (e && e.code === 'rate_limited') bubble.textContent = 'Too many requests just now, wait a moment and try again.';
     else { bubble.textContent = 'Something went wrong: ' + ((e && e.message) || e) + ' '; addRetry(bubble, retryArgs); }
-  } finally { clearTimeout(tmo); clearInterval(tick); if (prog.isConnected) prog.remove(); send.quick = false; busy = false; ctrl = null; $('send').textContent = 'Send'; $('msgs').scrollTop = 1e9; }
+  } finally { clearInterval(tmo); clearInterval(tick); if (prog.isConnected) prog.remove(); send.quick = false; busy = false; ctrl = null; $('send').textContent = 'Send'; $('msgs').scrollTop = 1e9; }
 }
 
 renderToolbar();

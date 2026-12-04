@@ -1,7 +1,7 @@
 {
   "name": "partsmith",
   "productName": "Partsmith",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "description": "AI-assisted CAD with Fusion 360 export",
   "main": "main.js",
   "author": "AidhshtSK",
