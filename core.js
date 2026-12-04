@@ -433,6 +433,11 @@ const Core = (() => {
     });
     return best;
   }
+  // Per-part result cache: each part carries a key for the chain of operations that built it. Editing one feature
+  // only changes the keys of the parts it reaches, so every other part's booleans come straight from the cache.
+  const opCache = new Map();
+  const hk = s => { let h = 0x811c9dc5, h2 = 0x1234567; for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); h = Math.imul(h ^ c, 16777619); h2 = Math.imul(h2 ^ c, 2246822519); } return (h >>> 0).toString(36) + (h2 >>> 0).toString(36); };
+  const cached = (k, fn) => { let v = opCache.get(k); if (v) { opCache.delete(k); opCache.set(k, v); return v; } v = fn(); opCache.set(k, v); if (opCache.size > 600) opCache.delete(opCache.keys().next().value); return v; };
   function evaluate(model, onStep) {
     const feats = model.rollback !== undefined ? model.features.slice(0, model.rollback) : model.features; // timeline roll-back
     let bodies = [], start = 0;
@@ -450,8 +455,8 @@ const Core = (() => {
           const b = bodies[k], bb = bbox(b.polys), ax = f.p.a, lo = bb.mn.map(v => v - 10), hi = bb.mx.map(v => v + 10);
           const box = (l, h) => featurePolys({ type: 'box', p: { w: h[0] - l[0], d: h[1] - l[1], h: h[2] - l[2] }, pos: [0, 1, 2].map(q => (l[q] + h[q]) / 2), rot: [0, 0, 0] });
           const hiLo = lo.slice(), loHi = hi.slice(); hiLo[ax] = f.p.at; loHi[ax] = f.p.at;
-          const A = subtract(b.polys, box(hiLo, hi)), B = subtract(b.polys, box(lo, loHi));
-          bodies = [...bodies.slice(0, k), { ...b, polys: A, bb: null }, { name: f.name, id: f.id, polys: B, feats: [f.id] }, ...bodies.slice(k + 1)];
+          const fk = fkey(f), kA = hk(b.k + '|sA|' + fk), kB = hk(b.k + '|sB|' + fk), A = cached(kA, () => subtract(b.polys, box(hiLo, hi))), B = cached(kB, () => subtract(b.polys, box(lo, loHi)));
+          bodies = [...bodies.slice(0, k), { ...b, polys: A, bb: null, k: kA }, { name: f.name, id: f.id, polys: B, feats: [f.id], k: kB }, ...bodies.slice(k + 1)];
         }
         evalCache[i] = { key: fkey(f), bodies }; i++; continue;
       }
@@ -467,17 +472,17 @@ const Core = (() => {
           boxes.push(gb); tool = tool.concat(gp); j++;
         }
       }
-      const ids = feats.slice(i, j).map(g => g.id);
+      const ids = feats.slice(i, j).map(g => g.id), bk = feats.slice(i, j).map(fkey).join('&');
       if (f.op === 'cut') { // a cut with "into" only cuts that part (e.g. a socket in the lid must not eat the pin of the base); otherwise it cuts every part it reaches
         const only = f.into ? bodies.findIndex(b => b.id === f.into) : -1, k = only >= 0 ? only : touched(bodies, bbox(tool));
-        bodies = bodies.map((b, q) => only >= 0 && q !== only ? b : ({ ...b, polys: subtract(b.polys, tool), bb: null, feats: q === k ? [...(b.feats || []), ...ids] : b.feats })); }
-      else if (f.op === 'new' || !bodies.length) bodies = [...bodies, { name: f.name, id: f.id, polys: tool, feats: ids }];
+        bodies = bodies.map((b, q) => { if (only >= 0 && q !== only) return b; const nk = hk(b.k + '|c|' + bk); return { ...b, polys: cached(nk, () => subtract(b.polys, tool)), k: nk, bb: null, feats: q === k ? [...(b.feats || []), ...ids] : b.feats }; }); }
+      else if (f.op === 'new' || !bodies.length) bodies = [...bodies, { name: f.name, id: f.id, polys: tool, feats: ids, k: hk('n|' + bk) }];
       else {
         // join the part named by "into", else the part this shape touches, else the most recent part
         let k = f.into ? bodies.findIndex(b => b.id === f.into) : -1;
         if (k < 0 && bodies.length > 1) k = touched(bodies, bbox(tool));
         if (k < 0) k = bodies.length - 1;
-        const t = bodies[k]; bodies = bodies.map((b, q) => q === k ? { ...t, polys: union(t.polys, tool), bb: null, feats: [...(t.feats || []), ...ids] } : b);
+        const t = bodies[k], nk = hk(t.k + '|a|' + bk); bodies = bodies.map((b, q) => q === k ? { ...t, polys: cached(nk, () => union(t.polys, tool)), k: nk, bb: null, feats: [...(t.feats || []), ...ids] } : b);
       }
       for (let k = i; k < j; k++) evalCache[k] = { key: fkey(feats[k]), bodies: k === j - 1 ? bodies : null };
       i = j;

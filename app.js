@@ -2261,9 +2261,9 @@ APP CONTROL: you can operate the app with an optional "actions" array, run in or
 - {"do":"tool","v":"select|move|measure|pin|box_select|choose|xray"} · {"do":"tab","v":"assistant|browser|properties|markup|export"} · {"do":"undo"}
 Prefer move_part/rotate_part over editing every feature's pos when the user wants a whole part moved or turned. Actions can be sent alone: {"reply":"...","actions":[...]}.
 
-Respond with ONLY one JSON object, no markdown fences, written as plain JSON (never escape the quotes of keys, never put JSON inside a string). Start with "think": 2-5 very short notes on what you are checking or deciding, each under 9 words, written in order as you work (e.g. "Pins f12-f17 are cylinders on Arm", "Swap to hex prisms, keep positions", "Sockets need 0.25 mm clearance"). The user sees them live. Then "reply".
+Respond with ONLY one JSON object, no markdown fences, written as plain JSON (never escape the quotes of keys, never put JSON inside a string). Start with "plan": 2-5 short progress notes for the user, each under 9 words, listing the steps of the edit in order (e.g. "Pins f12-f17 are cylinders on Arm", "Swap to hex prisms, keep positions", "Sockets get 0.25 mm clearance"). They are shown as a status line while you write. Then "reply".
 For edits to an existing model, send only the changes (preferred, much shorter):
-{"think":["short note","short note"],"reply":"one short sentence","checks":["optional, max 2 items, each under 8 words"],"changes":{"add":[ ...new features... ],"update":[{"id":"f3","p":{"d":6},"pos":[0,0,5]}],"delete":["f7"],"after":"f12"},"name":"optional new model name"}
+{"plan":["short note","short note"],"reply":"one short sentence","checks":["optional, max 2 items, each under 8 words"],"changes":{"add":[ ...new features... ],"update":[{"id":"f3","p":{"d":6},"pos":[0,0,5]}],"delete":["f7"],"after":"f12"},"name":"optional new model name"}
 - "update" entries give the id plus only the fields that change (p merges key by key).
 - "add" features are appended at the end, or right after the feature id in "after" if given.
 - To reshape existing features (e.g. cylinder pins to hexagonal ones), "update" them in place (change type and p, keep id, pos, into) instead of deleting and re-adding. Never resend features that do not change. Write "update"/"delete" before "add". Keep output compact: no spaces or line breaks inside the JSON.
@@ -2558,7 +2558,7 @@ async function send() {
   let text = ta.value.trim(); if (!text && !img && !cadFiles.length) return;
   ta.value = ''; ta.style.height = 'auto';
   const imgUrl = img ? URL.createObjectURL(img) : null, useImg = img, cads = cadFiles; img = null; cadFiles = []; attachLabel();
-  addMsg('u', text || (cads.length ? '' : '(image)'), { img: imgUrl, files: cads.map(f => f.name) });
+  if (!send.plain) addMsg('u', text || (cads.length ? '' : '(image)'), { img: imgUrl, files: cads.map(f => f.name) });
   if (cads.length) {
     const got = await importFiles(cads);
     if (got.length) {
@@ -2597,17 +2597,18 @@ async function send() {
   }
   paint();
   const history = chatOf(cur).slice(-8).map(m => `${m.role === 'u' ? 'User' : 'Assistant'}: ${m.text}`).join('\n');
-  const input = `${SYS}\n\nConversation so far:\n${history || '(none)'}\n\nCurrent model (JSON):\n${JSON.stringify({ name: model.name, features: model.features })}\n\nUser markup (pins #n and rulers Rn placed on the model; coordinates are world mm):\n${markupText()}\n\nParts ACTUALLY BUILT right now (ground truth after all booleans; a part you added that is missing here was cut away or is empty):\n${partsText()}\nOverall size: ${Core.statsTris(bodies).size.map(mm).join(' x ')} mm, ${model.features.length} features.\n${bodies.filter(b => b.pieces > 1).map(b => `WARNING part "${b.name}" (${b.id}) is ${b.pieces} separate pieces: something is floating or not joined. Fix it (move the piece so it overlaps, or set "into" on the add feature) before calling it done.\n`).join('')}${model.features.filter(f => f.type === 'mesh').map(f => `Mesh ${f.id} "${f.name}": ${healthLine(meshReport(f))}${f.p.fix ? `; Fusion repair: ${f.p.fix}` : ''}`).join('\n') || 'No imported meshes.'}\n\nUser request${useImg ? ' (an image is attached: treat it as a sketch, photo or reference for the part)' : ''}: ${text || 'Model the part shown in the image.'}`;
+  const sysText = send.plain ? SYS.replace(/APP CONTROL:[\s\S]*?(?=\n\nRespond with ONLY)/, '').replace(/ Start with "plan":[^\n]*?Then "reply"\./, ' Put "reply" first.') : SYS;
+  const input = `${sysText}\n\nConversation so far:\n${history || '(none)'}\n\nCurrent model (JSON):\n${JSON.stringify({ name: model.name, features: model.features })}\n\nUser markup (pins #n and rulers Rn placed on the model; coordinates are world mm):\n${markupText()}\n\nParts ACTUALLY BUILT right now (ground truth after all booleans; a part you added that is missing here was cut away or is empty):\n${partsText()}\nOverall size: ${Core.statsTris(bodies).size.map(mm).join(' x ')} mm, ${model.features.length} features.\n${bodies.filter(b => b.pieces > 1).map(b => `WARNING part "${b.name}" (${b.id}) is ${b.pieces} separate pieces: something is floating or not joined. Fix it (move the piece so it overlaps, or set "into" on the add feature) before calling it done.\n`).join('')}${model.features.filter(f => f.type === 'mesh').map(f => `Mesh ${f.id} "${f.name}": ${healthLine(meshReport(f))}${f.p.fix ? `; Fusion repair: ${f.p.fix}` : ''}`).join('\n') || 'No imported meshes.'}\n\nUser request${useImg ? ' (an image is attached: treat it as a sketch, photo or reference for the part)' : ''}: ${text || 'Model the part shown in the image.'}`;
   try {
     const res = await sample(input, {
       modelTier: send.quick ? 'default' : 'complex', signal: ctrl.signal, cache: false, images: useImg ? [useImg] : undefined,
       onText: ({ text: t }) => { { // live "think" notes
-          const m = /"think"\s*:\s*\[([\s\S]*?)(\]|$)/.exec(t || ''); if (m) { const items = []; const re = /"((?:[^"\\]|\\.)*)("?)/g; let q; while ((q = re.exec(m[1]))) { let s = q[1]; try { s = JSON.parse('"' + s.replace(/\\+$/, '') + '"'); } catch (e) {} if (s.trim()) items.push(s); }
+          const m = /"(?:plan|think)"\s*:\s*\[([\s\S]*?)(\]|$)/.exec(t || ''); if (m) { const items = []; const re = /"((?:[^"\\]|\\.)*)("?)/g; let q; while ((q = re.exec(m[1]))) { let s = q[1]; try { s = JSON.parse('"' + s.replace(/\\+$/, '') + '"'); } catch (e) {} if (s.trim()) items.push(s); }
             if (items.length) { think.innerHTML = items.slice(-6).map((s, k, arr) => `<div class="${k === arr.length - 1 && !m[2] ? 'live' : ''}">${esc(s)}</div>`).join(''); thinkN = items.length; if (replyEl.textContent === 'Designing…') replyEl.textContent = ''; } } }
         if ((t || '').length !== (prog._txt || '').length) { lastAct = Date.now(); gotText = true; } prog._txt = t || ''; const m = /"reply"\s*:\s*"((?:[^"\\]|\\.)*)/.exec(t || ''); if (m) { try { replyEl.textContent = JSON.parse('"' + m[1].replace(/\\+$/, '') + '"'); } catch (e) {} } paint(); },
     });
     clearInterval(tick); prog.remove();
-    if (thinkN) { const secs = Math.round((Date.now() - t0) / 1000); think.classList.add('done'); const tg = document.createElement('div'); tg.className = 'thinkt'; tg.textContent = `Thought for ${secs} s · show`; tg.onclick = () => { const o = think.classList.toggle('done'); tg.textContent = `Thought for ${secs} s · ${o ? 'show' : 'hide'}`; }; bubble.insertBefore(tg, think); } else think.remove();
+    if (thinkN) { const secs = Math.round((Date.now() - t0) / 1000); think.classList.add('done'); const tg = document.createElement('div'); tg.className = 'thinkt'; tg.textContent = `Worked for ${secs} s · show steps`; tg.onclick = () => { const o = think.classList.toggle('done'); tg.textContent = `Worked for ${secs} s · ${o ? 'show' : 'hide'} steps`; }; bubble.insertBefore(tg, think); } else think.remove();
     const raw = res.text || '', out = parseJSON(raw), meta = txt => { const m = document.createElement('span'); m.className = 'meta'; m.textContent = txt; bubble.appendChild(m); };
     if (!out) {
       replyEl.textContent = replyOnly(raw) || (raw.trim().startsWith('{') ? 'I could not finish that change.' : raw.slice(0, 1200) || 'No answer came back.');
@@ -2637,8 +2638,12 @@ async function send() {
     else if (e && e.name === 'AbortError' || myCtrl.signal.aborted) { bubble.textContent = 'Stopped. '; addSalvage(bubble, prog._txt || '', retryArgs); }
     else if (e && e.code === 'not_granted') { bubble.textContent = 'The assistant was not allowed to run. You can still build with the Features tab.'; }
     else if (e && e.code === 'rate_limited') bubble.textContent = 'Too many requests just now, wait a moment and try again.';
+    else if (/declin|refus/i.test(((e && (e.code || '')) + ' ' + ((e && e.message) || '')))) {
+      if (!send.plain) { bubble.remove(); send.plain = true; send.retrying = true; ta.value = retryArgs.text; img = retryArgs.img || null; busy = false; setTimeout(send, 0); return; }
+      bubble.textContent = 'Claude declined this request twice. Rephrase it as a concrete part edit (e.g. “make pins f12–f17 hexagonal, 5 mm across flats”) and send again.';
+    }
     else { bubble.textContent = 'Something went wrong: ' + ((e && e.message) || e) + ' '; addRetry(bubble, retryArgs); }
-  } finally { clearInterval(tmo); clearInterval(tick); if (prog.isConnected) prog.remove(); send.quick = false; busy = false; ctrl = null; $('send').textContent = 'Send'; $('msgs').scrollTop = 1e9; }
+  } finally { clearInterval(tmo); clearInterval(tick); if (prog.isConnected) prog.remove(); if (send.retrying) send.retrying = false; else send.plain = false; send.quick = false; busy = false; ctrl = null; $('send').textContent = 'Send'; $('msgs').scrollTop = 1e9; }
 }
 
 renderToolbar();
